@@ -34,7 +34,13 @@ import type { MapSignalsPayload,
   TotpEnrollment,
 } from '../types/api';
 
-export const API_BASE = (process.env.NEXT_PUBLIC_KALKI_API_BASE ?? '/api/v1').replace(/\/+$/, '');
+/**
+ * Always same-origin. The gateway's session cookies are `__Host-` prefixed and `SameSite=Strict`,
+ * so a cross-site base URL would authenticate the login response and then drop the cookie on
+ * every following request — the failure reads as "it logs me in and then nothing works".
+ * app/api/v1/[[...path]]/route.ts forwards to the gateway origin, so the browser never leaves this host.
+ */
+export const API_BASE = '/api/v1';
 
 /** Paths that must never trigger the refresh-and-retry loop. */
 const AUTH_PATHS = new Set([
