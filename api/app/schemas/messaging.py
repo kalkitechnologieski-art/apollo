@@ -120,6 +120,9 @@ class ConnectStartOut(ApiModel):
     flow_id: str = Field(default="", max_length=64)
     callback_url: str = Field(default="", max_length=300)
     redirect_after: str = Field(default="", max_length=500)
+    #: The hosted onboarding URL to send the founder's browser to when a connector adapter is
+    #: configured. Empty = no adapter (staged only). Never a secret and never a provider brand name.
+    authorize_url: str = Field(default="", max_length=2000)
     expires_in: int = 0
     stored: list[str] = Field(default_factory=list)
     handoff: HandoffOut = Field(default_factory=HandoffOut)

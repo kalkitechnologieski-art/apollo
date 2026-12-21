@@ -126,6 +126,11 @@ class Settings:
     #: is not configured here, which the API says out loud instead of failing every call with a 409
     #: that reads like the tenant misconfigured something.
     crm_base_url: str
+    #: White-label messaging connector (adapter: services/connect_zernio.py). An empty key means the
+    #: lane is off and `/connect/{capability}/start` answers 501, exactly as before the adapter
+    #: existed; the base is the API root (`https://…/v2`), never an origin with a query.
+    zernio_api_key: str
+    zernio_api_base: str
     smtp: SmtpSettings | None
     cold_email_per_day: int
     whatsapp_per_day: int
@@ -251,6 +256,8 @@ class Settings:
             "provision_dir": env.get("KALKI_PROVISION_DIR", "").strip() or "/opt/kalki/db/provision",
             "pin_db": env.get("KALKI_PIN_DB", "").strip() or "/var/lib/kalki/geo/pins.sqlite3",
             "crm_base_url": _crm_base(env, problems),
+            "zernio_api_key": env.get("KALKI_ZERNIO_API_KEY", "").strip(),
+            "zernio_api_base": _connector_base(env, problems),
         }
         for key, name, default, as_int in (
             ("control_pool_min", "KALKI_CONTROL_POOL_MIN", 1, True),
@@ -339,6 +346,24 @@ def _crm_base(env: Mapping[str, str], problems: list[str]) -> str:
     if parts.scheme != "https" or not parts.netloc or parts.path or parts.query or parts.fragment:
         problems.append("KALKI_CRM_BASE_URL")
         return ""
+    return raw
+
+
+def _connector_base(env: Mapping[str, str], problems: list[str]) -> str:
+    """The connector API root: https, a host, and an optional path (`/v2`), never a query.
+
+    Unlike the CRM base this one *carries* a path, because the API root is versioned (`…/v2`) and the
+    adapter appends `/profiles`, `/connections` and `/accounts` to it. Blank means the default root, so
+    an operator who sets only the key does not also have to remember the URL.
+    """
+    default = "https://api.zernio.com/v2"
+    raw = env.get("KALKI_ZERNIO_API_BASE", "").strip().rstrip("/")
+    if not raw:
+        return default
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.netloc or parts.query or parts.fragment or parts.username:
+        problems.append("KALKI_ZERNIO_API_BASE")
+        return default
     return raw
 
 

@@ -141,6 +141,14 @@ BINDING_INSERT = (
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 BINDING_LIST = f"SELECT {BINDING_COLUMNS} FROM wa_bindings WHERE org_id = %s ORDER BY created_at DESC LIMIT %s"
+# A browser-confirmed connection is written already `connected`: `chk_binding_connected_complete`
+# demands phone_e164 + connected_at in the same statement, and `chk_binding_phone_shape` refuses the
+# '+' a display number carries — the adapter strips it to digits before this is called.
+BINDING_CONNECT_INSERT = (
+    "INSERT INTO wa_bindings (id, org_id, binding_kind, wa_account_ref, phone_number_ref, phone_e164, "
+    "display_name, status, credential_ref, webhook_state, connected_at, created_by) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, 'connected', %s, 'unverified', %s, %s)"
+)
 BINDING_DISCONNECT = (
     "UPDATE wa_bindings SET status = 'disconnected', disconnected_at = %s, last_error_code = %s, "
     "credential_ref = %s WHERE org_id = %s AND id = %s AND status <> 'disconnected'"
@@ -538,17 +546,23 @@ class MessagingStore:
     async def live_credentials(self) -> list[dict[str, Any]]:
         return await self.control.list_credentials(self.org8)
 
-    async def seal_credential(self, *, label: str, payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    async def seal_credential(self, *, label: str, payload: dict[str, Any] | str, actor: str) -> dict[str, Any]:
         """The callback is the only writer of `org_credentials` for a connector lane (CONTRACT §5:169).
 
         `CredentialVault.seal_credential` builds the envelope with the AAD
         `org8|kind|credential_id|label|v1`, so a row copied into another org, or reused in another
         lane, decrypts as garbage instead of silently becoming that org's live key.
         `ControlStore.add_credential` writes the three envelope columns and nothing else.
+
+        A dict payload (what the connector callback binds: account id, profile id, username) is sealed
+        as canonical JSON — `Envelope.seal` takes `str`, and handing it a dict used to reach
+        `ord()` on a key and answer 500. A string payload stays exactly as it was.
         """
         credential_id = new_id()
+        secret = (json.dumps(payload, sort_keys=True, separators=(",", ":"))
+                  if isinstance(payload, dict) else str(payload))
         sealed = self.vault.seal_credential(org8=self.org8, credential_id=credential_id, kind=CREDENTIAL_KIND,
-                                           label=label[:120], secret=payload)
+                                           label=label[:120], secret=secret)
         return await self.control.add_credential({
             "id": credential_id, "org8": self.org8, "org_id": self.org_id, "provider": CREDENTIAL_PROVIDER,
             "kind": CREDENTIAL_KIND, "version": 1, "label": label[:120], "sealed": sealed,
@@ -610,6 +624,32 @@ class MessagingStore:
                              "credential_ref": row.get("credential_ref"), "webhook_state": "unverified",
                              "created_at": int(time.time()), "updated_at": int(time.time()),
                              "connected_at": None, "disconnected_at": None, "phone_e164": None})
+
+    async def connect_binding(self, binding: dict[str, Any], *, credential_id: str, actor: str) -> dict[str, Any]:
+        """Insert a provider-confirmed binding as `connected` in one statement.
+
+        Only the browser callback calls this, and only after it re-read the provider's own account
+        list and found the account inside this org's profile. `phone_e164` is required by
+        `chk_binding_connected_complete`; it is the provider-reported number normalised to digits.
+        `webhook_state` stays `unverified`: the provider's account list proves the number, not a
+        webhook subscription, and claiming otherwise would be a fact nobody checked.
+        """
+        binding_id = str(binding.get("id") or new_id())
+        kind = str(binding.get("binding_kind") or "embedded_signup")[:16]
+        phone = str(binding.get("phone_e164") or "")[:20]
+        now = utcnow()
+        await self._tenant_write(BINDING_CONNECT_INSERT, (
+            binding_id, self.org_id, kind,
+            str(binding.get("wa_account_ref") or "")[:120] or None,
+            str(binding.get("phone_number_ref") or "")[:120] or None,
+            phone, str(binding.get("display_name") or "")[:200] or None,
+            str(credential_id)[:36], now, actor or None))
+        return _row_binding({"id": binding_id, "org_id": self.org_id, "binding_kind": kind,
+                             "wa_account_ref": binding.get("wa_account_ref"),
+                             "phone_number_ref": binding.get("phone_number_ref"), "phone_e164": phone,
+                             "display_name": binding.get("display_name"), "status": "connected",
+                             "credential_ref": credential_id, "webhook_state": "unverified",
+                             "connected_at": now, "created_at": now})
 
     async def disconnect_bindings(self, credential_id: str, reason: str) -> int:
         rows = [r for r in await self.list_bindings(20) if str(r.get("credential_ref") or "") == credential_id]

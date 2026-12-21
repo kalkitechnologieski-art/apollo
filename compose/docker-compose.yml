@@ -310,6 +310,12 @@ services:
       KALKI_SMTP_USER: ${KALKI_SMTP_USER:-}
       KALKI_SMTP_PASSWORD: ${KALKI_SMTP_PASSWORD:-}
       KALKI_SMTP_FROM: ${KALKI_SMTP_FROM:-}
+      # --- messaging connector: white-label one-click onboarding (adapter: services/connect_zernio.py) ---
+      # One workspace-level key; every tenant is a profile inside it (externalId = org id), created
+      # lazily on the first connect. Blank means the lane is off and /connect/{capability}/start
+      # answers 501 exactly as it did before the adapter existed — fail closed, never a dead button.
+      KALKI_ZERNIO_API_KEY: ${KALKI_ZERNIO_API_KEY:-}
+      KALKI_ZERNIO_API_BASE: ${KALKI_ZERNIO_API_BASE:-https://api.zernio.com/v2}
     healthcheck:
       # /api/v1/ops/health (CONTRACT §5) is the only route here that answers without a
       # session, and it must say nothing you would not say out loud. 40 s start period:

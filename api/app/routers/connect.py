@@ -23,20 +23,25 @@ either dead-end the owner or leak a handoff this deployment cannot honour.
 
 from __future__ import annotations
 
+import logging
+import re
 import time
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import RedirectResponse
 
 from app.core.errors import ApiError, ErrorCode
-from app.core.security import sha256_hex
+from app.core.security import new_id, sha256_hex
 from app.core.tenancy import ORG_HEADER  # noqa: F401  (documentation of where the org binding comes from)
-from app.deps import (PROFILE_ANON_ORIGIN, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, anonymous_mutation,
-                      identity, profile, require_roles, services_of, tenant_repo)
+from app.deps import (PROFILE_ANON_ORIGIN, PROFILE_PUBLIC, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ,
+                      anonymous_mutation, identity, profile, require_roles, services_of, tenant_repo)
 from app.schemas.common import ApiModel  # noqa: F401  (the models all inherit the same forbid/strip rules)
 from app.schemas.messaging import (BindingOut, CapabilityName, ConnectCallbackIn, ConnectCallbackOut,
                                    ConnectCapabilityOut, ConnectFlowOut, ConnectRevokeOut, ConnectStartOut,
                                    ConnectStateOut, CredentialPublic, HandoffOut)
+from app.services.connect_zernio import ConnectAdapter, adapter_from_settings, phone_e164
 from app.services.ports import TenantRepo
 from app.services.messaging_store import (CAPABILITY, CAPABILITY_NAMES, CREDENTIAL_KIND, CREDENTIAL_PROVIDER,
                                           FLOW_TTL_S, IMPLEMENTED_CAPABILITIES, MessagingStore, build_store,
@@ -44,6 +49,7 @@ from app.services.messaging_store import (CAPABILITY, CAPABILITY_NAMES, CREDENTI
 from app.services.taps import random_state
 
 router = APIRouter(prefix="/connect", tags=["connect"])
+log = logging.getLogger("kalki.connect")
 
 #: Where the owner is sent back to once the browser has done its half. Validated as a same-origin
 #: path: an open redirect out of a consent screen is the oldest handshake bug there is.
@@ -123,7 +129,19 @@ async def connect_start(request: Request, capability: CapabilityName,
                            "Another handshake started first for this capability. Try again in a moment.") from exc
         raise
     origin = str((svc.settings.allowed_origins or ("",))[0]).rstrip("/")
-    authorize_url = _handoff_url(svc, state=state, origin=origin)
+    adapter = _connector(svc)
+    authorize_url = ""
+    if adapter is not None and capability == CAPABILITY:
+        try:
+            authorize_url = await _connector_start(svc, adapter, state=state, origin=origin,
+                                                   org_id=repo.org_id, org8=repo.org8)
+        except ApiError:
+            # FLOW_FAIL writes consumed_at, which is what releases `uq_flow_live`: without this a
+            # connector outage would leave an open handshake the founder cannot retry for 14 minutes.
+            await store.mark_flow(created, "failed", failure_code="connector_unavailable")
+            raise
+    else:
+        authorize_url = _handoff_url(svc, state=state, origin=origin)
     if authorize_url:
         await store.mark_flow({**created, "state": "staged"}, "redirected")
     await svc.audit.record(request, action="connect.start", outcome="ok", target=capability,
@@ -132,8 +150,10 @@ async def connect_start(request: Request, capability: CapabilityName,
     return ConnectStartOut(
         capability=capability, state="redirected" if authorize_url else "staged",
         flow_id=created["id"], callback_url=f"{origin}/api/v1/connect/callback", redirect_after=redirect,
+        authorize_url=authorize_url,
         expires_in=FLOW_TTL_S, stored=["flow row", "state seal", "expiry"],
-        handoff=(HandoffOut(available=True, missing="", next_step="complete it in the browser.")
+        handoff=(HandoffOut(available=True, missing="",
+                            next_step="Open authorize_url in this browser to finish connecting.")
                  if authorize_url else HandoffOut(available=False, missing=MISSING_HANDOFF,
                                                   next_step="POST /api/v1/connect/callback with the state "
                                                             "this flow stored, once the browser half exists.")))
@@ -203,6 +223,126 @@ async def connect_callback(request: Request, body: ConnectCallbackIn) -> Connect
         binding=None,
         pending=["provider verification: no adapter exists to check the credential against the account",
                  "number binding: POST /api/v1/whatsapp/binding/claim once the owner has the account refs"])
+
+
+@router.get("/callback", response_class=RedirectResponse, openapi_extra=profile(PROFILE_PUBLIC))
+async def connect_callback_browser(request: Request) -> RedirectResponse:
+    """Browser landing of the hosted, white-labelled onboarding — the one-click half.
+
+    The connector appends its own parameters to the `redirectUrl` we handed it (`connected`,
+    `profileId`, `accountId`, `username`, `request_id`, `stage`; on failure `error` + `platform`) and
+    keeps our `state` untouched. That state is the only selector of the flow; the row names the org,
+    so nothing in this URL can choose a tenant.
+
+    The query string is never trusted for the account: the callback re-reads the provider's own list
+    for this org's profile and requires the `accountId` to be in it. Only then does it seal the
+    credential (the only writer for a connector lane, same as the POST half) and, when the provider
+    reported a usable number, write the binding as `connected`. Every outcome answers 303 back to the
+    console path the founder started from.
+
+    Declared `public`, not `anonymous+origin`: a top-level browser navigation from the consent screen
+    carries no `Origin` header (origin guard would 403 every real callback), and the unforgeable part
+    is the HMAC-sealed, single-use, 14-minute `state` token — the same property no CSRF token adds.
+    """
+    svc = services_of(request)
+    q = request.query_params
+    state = str(q.get("state") or "")
+    probe = build_store(svc)
+    flow = await probe.flow_by_token(state)
+    if flow is None or not probe.flow_seal_ok(flow, state):
+        raise ApiError(404, ErrorCode.NOT_FOUND, "That handshake is not recognised.")
+    if not flow.get("live"):
+        raise ApiError(409, ErrorCode.CONFLICT, "That handshake has already been completed or closed.")
+    now = int(time.time())
+    store = _control_store(svc, flow)
+    origin = str((svc.settings.allowed_origins or ("",))[0]).rstrip("/")
+    back = origin + _same_origin_path(str(flow.get("redirect_after") or DEFAULT_REDIRECT))
+    if int(flow.get("expires_at") or 0) <= now:
+        await store.mark_flow(flow, "expired")
+        return RedirectResponse(f"{back}?connect=expired", status_code=303)
+
+    def _fail(code: str) -> RedirectResponse:
+        return RedirectResponse(f"{back}?connect=failed&reason={quote(_safe_code(code))}", status_code=303)
+
+    error = str(q.get("error") or "").strip()
+    connected = str(q.get("connected") or "").strip().lower()
+    account_id = str(q.get("accountId") or "").strip()[:64]
+    if error or connected != "whatsapp" or not account_id:
+        code = _safe_code(error or ("connector_missing_account" if not account_id else "connector_unexpected"))
+        await store.mark_flow(flow, "failed", failure_code=code)
+        await svc.audit.record(request, action="connect.callback", outcome="failed", target=code,
+                               actor=str(flow.get("initiated_by") or ""), org8=_org8(svc, flow),
+                               meta={"lane": flow.get("capability")})
+        return _fail(code)
+    adapter = _connector(svc)
+    if adapter is None:
+        await store.mark_flow(flow, "failed", failure_code="connector_unavailable")
+        return _fail("connector_unavailable")
+    org_id = str(flow.get("org_id") or "")
+    try:
+        org = await svc.control.get_org(org_id) or {}
+        brand = await svc.control.get_brand(_org8(svc, flow)) or {}
+        brand_name = str(brand.get("product_name") or brand.get("name") or org.get("name") or "Customer")[:120]
+        profile_id = await adapter.ensure_profile(external_id=org_id, name=brand_name)
+        accounts = await adapter.profile_accounts(profile_id)
+    except ApiError:
+        await store.mark_flow(flow, "failed", failure_code="connector_unverified")
+        return _fail("connector_unverified")
+    account = next((a for a in accounts if str(a.get("id") or "") == account_id), None)
+    if account is None:
+        await store.mark_flow(flow, "failed", failure_code="connector_account_mismatch")
+        return _fail("connector_account_mismatch")
+    existing = [c for c in await store.live_credentials()
+                if str(c.get("kind") or "") == CREDENTIAL_KIND and not c.get("revoked_at")]
+    if existing:
+        await store.mark_flow(flow, "failed", failure_code="credential_exists")
+        return _fail("credential_exists")
+    username = str(account.get("username") or q.get("username") or "")[:120]
+    display = str(account.get("displayName") or username)[:200]
+    phone = phone_e164(username)
+    label = (display or username or f"{CREDENTIAL_PROVIDER} {flow['capability']}")[:120]
+    try:
+        sealed = await store.seal_credential(label=label, payload={
+            "provider": CREDENTIAL_PROVIDER, "platform": "whatsapp", "account_id": account_id,
+            "profile_id": profile_id, "username": username, "connected_at": now,
+        }, actor=str(flow.get("initiated_by") or ""))
+    except Exception as exc:
+        if is_duplicate(exc):
+            await store.mark_flow(flow, "failed", failure_code="credential_exists")
+            return _fail("credential_exists")
+        raise
+    credential_id = str(sealed.get("id") or "")
+    moved = await store.mark_flow(flow, "bound", credential_id=credential_id, bound_label=label,
+                                  bound_ref=account_id)
+    if not moved:
+        raise ApiError(409, ErrorCode.CONFLICT,
+                       "The credential was stored but the handshake row refused to close. Revoke it and "
+                       "start again.", details={"credential_id": credential_id[:64]})
+    bound: dict[str, Any] | None = None
+    if phone:
+        # The tenant table write needs a repo. There is no session here, so the repo is opened for the
+        # org the *flow row* names (never from the query string), exactly as the payload above is.
+        bind_store = store
+        try:
+            tenant_repo_handle = await svc.tenants.repo(org_id, _org8(svc, flow))
+            bind_store = build_store(svc, tenant_repo_handle, org_id=org_id, org8=_org8(svc, flow))
+        except Exception as exc:
+            log.warning("connect binding repo unavailable kind=%s", type(exc).__name__)
+        try:
+            bound = await bind_store.connect_binding({
+                "id": new_id(), "binding_kind": "embedded_signup", "wa_account_ref": account_id,
+                "phone_number_ref": username, "phone_e164": phone, "display_name": display,
+            }, credential_id=credential_id, actor=str(flow.get("initiated_by") or ""))
+        except Exception as exc:
+            if not is_duplicate(exc):
+                raise
+            # A live binding already exists (uq_binding_live): the credential still stands, and the
+            # console's own binding claim is the place that reconciles which number is live.
+    await svc.audit.record(request, action="connect.callback", outcome="ok", target=credential_id,
+                           actor=str(flow.get("initiated_by") or ""), org8=_org8(svc, flow),
+                           meta={"lane": flow.get("capability"), "label": label, "binding": bool(bound)})
+    return RedirectResponse(
+        f"{back}?connect=connected&capability={quote(str(flow.get('capability') or ''))}", status_code=303)
 
 
 @router.delete("/{capability}", response_model=ConnectRevokeOut, openapi_extra=profile(PROFILE_SESSION_CSRF))
@@ -322,3 +462,39 @@ def _handoff_url(svc: Any, *, state: str, origin: str) -> str:
     if not host or not origin:
         return ""
     return f"{host}/handoff?state={state}&redirect_uri={origin}/api/v1/connect/callback"
+
+
+def _connector(svc: Any) -> Any:
+    """The adapter injected into `svc.extras` (tests) or built from settings; None when keyless."""
+    injected = getattr(svc, "extras", {}).get("connector")
+    if injected is not None:
+        return injected
+    return adapter_from_settings(svc.settings)
+
+
+async def _connector_start(svc: Any, adapter: ConnectAdapter, *, state: str, origin: str,
+                           org_id: str, org8: str) -> str:
+    """Create-or-find this org's connector profile and mint one hosted onboarding link.
+
+    Branding is the tenant's own: `org_branding.product_name` and `accent_hex` for the name and
+    colour of the hosted signup page, the org's registered name as the fallback. The redirect comes
+    back to our callback with `state` riding along, which is how the flow row is found.
+    """
+    org = await svc.control.get_org(org_id) or {}
+    brand = await svc.control.get_brand(org8) or {}
+    brand_name = str(brand.get("product_name") or brand.get("name") or org.get("name") or "Kalki")[:60]
+    accent = str(brand.get("accent_hex") or brand.get("accent") or "#C9A227")
+    profile_id = await adapter.ensure_profile(external_id=org_id, name=brand_name)
+    redirect_url = f"{origin}/api/v1/connect/callback?state={state}"
+    started = await adapter.start_whatsapp(profile_id=profile_id, redirect_url=redirect_url,
+                                           brand_name=brand_name, primary_color=accent)
+    auth_url = str((started or {}).get("auth_url") or "")
+    if not auth_url.startswith("https://"):
+        raise ApiError(502, ErrorCode.SERVICE_UNAVAILABLE,
+                       "The messaging connector did not return a usable connect link. Try again later.")
+    return auth_url
+
+
+def _safe_code(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9_]", "", str(value or "").lower())
+    return cleaned[:48] or "connector_failed"

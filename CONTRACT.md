@@ -164,14 +164,17 @@ GET/POST /footprints                 PATCH /footprints/{id}  DELETE /footprints/
 GET /footprints/{id}/metrics     (time series for the chart)
 GET/PUT /org/fields                  (CRM column definitions, per tenant)
 GET  /connect                        POST /connect/{capability}/start
-POST /connect/callback                DELETE /connect/{capability}     (revoke)
+POST /connect/callback  GET /connect/callback   DELETE /connect/{capability}     (revoke)
 GET  /whatsapp/binding               GET /whatsapp/templates
 POST /outreach/preview               POST /outreach/send               (stages a tap, never sends)
 GET  /inbox  PATCH /inbox/{id}       POST /inbox/{id}/messages         (thread replies)
 ```
 
-Rules for that surface: `POST /connect/{capability}/start` returns a URL and stores nothing secret;
-the callback is the only writer of `org_credentials`; `/outreach/preview` is what a tap is granted
+Rules for that surface: `POST /connect/{capability}/start` returns a URL and stores nothing secret
+(`authorize_url` when a connector adapter is configured, e.g. the hosted white-label WhatsApp
+onboarding); the callback — `POST` for a pasted secret, `GET` for the hosted onboarding redirect,
+which verifies the account against the provider before sealing — is the only writer of
+`org_credentials`; `/outreach/preview` is what a tap is granted
 against, and `/outreach/send` answers `202` with the `tap_id` — it does not send. `PATCH
 /org/playbooks/{id}` changes collection, never history: no playbook edit rewrites an existing
 `osint_signals` row.
