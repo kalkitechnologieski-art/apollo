@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   LogOut,
   Map as MapIcon,
+  Menu,
   Radio,
   RefreshCcwDot,
   ShieldCheck,
@@ -33,7 +34,7 @@ const NAV = [
   { href: '/', label: 'Overview', icon: GaugeCircle, capability: 'org.read' as const },
   { href: '/leads', label: 'Leads', icon: Users, capability: 'lead.read' as const },
   { href: '/signals', label: 'Signals', icon: Radio, capability: 'signal.read' as const },
-  { href: '/map', label: 'India radar', icon: MapIcon, capability: 'map.read' as const },
+  { href: '/map', label: 'Signal Map', icon: MapIcon, capability: 'map.read' as const },
   { href: '/competitors', label: 'Competitors', icon: Swords, capability: 'lead.read' as const },
   { href: '/lists', label: 'Lists and views', icon: Tag, capability: 'lead.read' as const },
   { href: '/sessions', label: 'Collection sessions', icon: Sigma, capability: 'browser.control' as const },
@@ -49,6 +50,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { can } = usePermission();
   const { brand, isPlatformAdmin, impersonating } = useSession();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const { state } = useKalkiSse({ enabled: true });
 
   const waiting = useQuery({
@@ -150,6 +152,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <ImpersonationBanner />
 
         <header className="sticky top-0 z-20 flex flex-wrap items-center gap-3 border-b kk-hairline bg-obsidian-900/85 px-4 py-2.5 backdrop-blur">
+          <button
+            type="button"
+            className="inline-flex items-center justify-center rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 p-2 text-muted lg:hidden"
+            aria-label="Open navigation"
+            aria-expanded={navOpen}
+            onClick={() => setNavOpen(true)}
+          >
+            <Menu className="size-4" aria-hidden />
+          </button>
           <OrgSwitcher />
 
           <button
@@ -179,6 +190,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      {navOpen ? (
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Workspace navigation">
+          <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-obsidian-950/75 backdrop-blur-sm" onClick={() => setNavOpen(false)} />
+          <nav className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col gap-0.5 overflow-y-auto border-r kk-hairline bg-obsidian-950 p-2">
+            <p className="kk-label px-2.5 pb-1 pt-2">{brand?.org_name ?? 'KALKI OS'}</p>
+            {NAV.filter((item) => can(item.capability)).map((item) => {
+              const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setNavOpen(false)}
+                  aria-current={active ? 'page' : undefined}
+                  className={clsx(
+                    'flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2.5 text-sm',
+                    active ? 'bg-obsidian-800 text-parchment shadow-[inset_2px_0_0_0_var(--color-gold-500)]' : 'text-muted hover:bg-obsidian-850 hover:text-parchment',
+                  )}
+                >
+                  <item.icon className="size-4 shrink-0" aria-hidden />
+                  <span className="flex-1 truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+      ) : null}
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>

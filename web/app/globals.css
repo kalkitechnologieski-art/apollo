@@ -227,3 +227,35 @@
     background: var(--color-obsidian-800);
   }
 }
+
+/* ---- Signal Map: live blinking dots (blueprint §3, capped at 50 markers) ---- */
+@keyframes kalki-dot-ping {
+  0% { transform: scale(0.55); opacity: 0.85; }
+  70% { transform: scale(2.8); opacity: 0; }
+  100% { transform: scale(2.8); opacity: 0; }
+}
+.kk-live-dot {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #C9A227;
+  color: #C9A227;
+  border: 2px solid #0B132B;
+  cursor: pointer;
+  box-shadow: 0 0 10px rgba(201, 162, 39, 0.6);
+}
+.kk-live-dot::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  animation: kalki-dot-ping 1.8s ease-out infinite;
+  pointer-events: none;
+}
+.kk-live-review { background: #EF4444; color: #EF4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.65); }
+.kk-live-hiring { background: #1B7A78; color: #1B7A78; border-radius: 4px; box-shadow: 0 0 10px rgba(27, 122, 120, 0.65); }
+@media (prefers-reduced-motion: reduce) {
+  .kk-live-dot::after { animation: none; }
+}

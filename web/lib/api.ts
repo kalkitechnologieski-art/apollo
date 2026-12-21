@@ -1,4 +1,4 @@
-import type {
+import type { MapSignalsPayload, 
   AuditEntry,
   AuthMe,
   AuthSession,
@@ -527,6 +527,14 @@ export const api = {
 
   map: {
     india: (query?: { window_minutes?: number }) => request<MapPayload>('GET', '/map/india', { query }),
+    signals: (query?: {
+      platform?: string;
+      signal_type?: 'comment' | 'review' | 'hiring';
+      hours?: number;
+      min_score?: number;
+      pin_code?: string;
+      limit?: number;
+    }) => request<MapSignalsPayload>('GET', '/map/signals', { query }),
   },
 
   ops: {

@@ -176,3 +176,39 @@ class MapOut(Strict):
     total_leads: int = 0
     note: str = ""
 
+
+
+class MapSignalOut(Strict):
+    """One dot on the live Signal Map. Every field is a real column or derived from one — no fixtures."""
+
+    signal_id: str
+    entity_id: str
+    signal_type: str = "comment"
+    platform: str = ""
+    signal_kind: str = ""
+    name: str = ""
+    company: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    pin_code: str | None = None
+    lat: float
+    lng: float
+    score: int = 0
+    entity_role: str = "consumer"
+    crm_stage: str | None = None
+    espo_lead_id: str | None = None
+    signal_text: str = ""
+    extracted_summary: str = ""
+    source_url: str = ""
+    captured_at: int = 0
+    rating_stars: float | None = None
+    job_title: str | None = None
+    salary_band: str | None = None
+
+
+class MapSignalsOut(Strict):
+    items: list[MapSignalOut]
+    total: int = 0
+    hours: int = 24
+    generated_at: int = 0
+    note: str = ""

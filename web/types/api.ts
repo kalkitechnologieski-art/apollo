@@ -451,3 +451,38 @@ export interface KalkiStreamEvent<N extends StreamEventName = StreamEventName> {
   data: StreamEventMap[N];
   received_at: number;
 }
+
+
+export interface MapSignal {
+  signal_id: string;
+  entity_id: string;
+  signal_type: 'comment' | 'review' | 'hiring';
+  platform: string;
+  signal_kind: string;
+  name: string;
+  company: string | null;
+  phone: string | null;
+  email: string | null;
+  pin_code: string | null;
+  lat: number;
+  lng: number;
+  score: number;
+  entity_role: string;
+  crm_stage: string | null;
+  espo_lead_id: string | null;
+  signal_text: string;
+  extracted_summary: string;
+  source_url: string;
+  captured_at: number;
+  rating_stars: number | null;
+  job_title: string | null;
+  salary_band: string | null;
+}
+
+export interface MapSignalsPayload {
+  items: MapSignal[];
+  total: number;
+  hours: number;
+  generated_at: number;
+  note: string;
+}

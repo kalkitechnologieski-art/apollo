@@ -54,7 +54,7 @@
  * ========================================================================== */
 
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -405,6 +405,27 @@ async function cmdBootstrap(opts) {
   };
   applyFile('db/seed/001-platform-control.sql', { name: 'seed/001', values: seedValues, expects: SEED001_TOKENS });
 
+  // Optional owner credential for the platform admin seat. The seed itself never carries a password;
+  // this is the operator's own choice on the command line. The envelope is the legacy `scrypt$` form
+  // the gateway still verifies (Node's built-in scrypt, no new dependency) and the login upgrades it
+  // to argon2id on first success. The password is never printed and never written to a file here.
+  if (opts.adminPassword) {
+    const pw = String(opts.adminPassword);
+    if (pw.length < 8) die('--admin-password must be at least 8 characters');
+    const salt = randomBytes(16);
+    const derived = scryptSync(pw, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 128 * 1024 * 1024 });
+    const envelope = `scrypt$${salt.toString('hex')}$${derived.toString('hex')}`;
+    if (dryRun) {
+      log('  · dry run: the admin password was NOT written');
+    } else {
+      const email = String(opts.adminEmail).replace(/'/g, "''");
+      runSql(`USE ${CONTROL_SCHEMA}; UPDATE users SET pw_envelope='${envelope}', pw_algo='scrypt', ` +
+             `status='active', email_verified_at=UTC_TIMESTAMP(3) WHERE id='0f000000-0000-4000-8000-0000000000b1' ` +
+             `AND email_lc=LOWER('${email}');`, { container });
+      log('  · platform admin password set (activated; the first login enrols TOTP and upgrades the hash)');
+    }
+  }
+
   // Zealer is provisioned as a tenant: schema, user, grants, tables, then its own seed.
   const zealer = { orgId: ZEALER_ORG_ID, org8: zealer8, name: ZEALER_NAME, status: 'active', approvedBy: KALKI_ORG_ID };
   provisionTenant(zealer, { industry: 'astro_wellness_marketplace', planId: '0f000000-0000-4000-8000-0000000000c2' });
@@ -563,7 +584,7 @@ const USAGE = `kalki-provision.mjs — the KALKI OS tenant installer (see the he
 
   self-test
   status
-  bootstrap  --admin-email A --zealer-owner-email E [--public-origin URL] [--dry-run]
+  bootstrap  --admin-email A --zealer-owner-email E [--admin-password PW] [--public-origin URL] [--dry-run]
   tenant     --name N --industry CODE --plan CODE --owner-email E [--org uuid] [--dry-run]
   drop       --org8 XXXXXXXX --confirm XXXXXXXX
 

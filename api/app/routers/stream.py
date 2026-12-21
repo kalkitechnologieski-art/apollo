@@ -16,7 +16,7 @@ import json
 import time
 from typing import Any, AsyncIterator
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from starlette.responses import StreamingResponse
 
 from app.core.errors import ApiError, ErrorCode
@@ -97,3 +97,73 @@ def _closer(subs: list[Any]) -> Any:
                 pass
 
     return BackgroundTask(close)
+
+
+@router.get("/stream/map", openapi_extra=profile(PROFILE_SESSION_READ))
+async def stream_map(request: Request, principal: Any = Depends(identity),
+                     platform: str | None = Query(default=None, max_length=32),
+                     signal_type: str | None = Query(default=None, pattern=r"^(comment|review|hiring)$"),
+                     min_score: int = Query(default=0, ge=0, le=100)) -> StreamingResponse:
+    """The live half of the Signal Map (blueprint §3.3b).
+
+    Same org-scoped channel family as `/stream`: the subscriber joins only `k:<org8>:ev:signal_dot`,
+    so no map client can ever receive another tenant's dot. The filter runs on the server before a
+    frame is written, so a WhatsApp-style saved bandwidth budget holds for GPS-dense feeds too.
+    """
+    svc = services_of(request)
+    await budget(request, principal)
+    org8 = principal.org8
+    if not org8:
+        raise ApiError(403, ErrorCode.NO_ACTIVE_ORG,
+                       "This session has no organisation to stream. Switch organisation or impersonate one.")
+    sub = svc.pubsub.subscribe(channel(org8, "signal_dot"))
+    return StreamingResponse(
+        _pump_map(request, svc, sub, platform=platform, signal_type=signal_type, min_score=min_score),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Content-Encoding": "identity",
+                 "Retry": str(RETRY_MS)},
+        background=_closer([sub]))
+
+
+async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | None,
+                    signal_type: str | None, min_score: int) -> AsyncIterator[str]:
+    out: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
+    reader = asyncio.create_task(_read_signal(sub, out))
+    deadline = time.monotonic() + svc.settings.sse_max_seconds
+    beat = svc.settings.sse_heartbeat_s
+    yield f"retry: {RETRY_MS}\n\n"
+    try:
+        while time.monotonic() < deadline:
+            if await request.is_disconnected():
+                return
+            try:
+                payload = await asyncio.wait_for(out.get(), timeout=beat)
+            except asyncio.TimeoutError:
+                yield f": ka {int(time.time())}\n\n"
+                continue
+            if not payload:
+                continue
+            if platform and str(payload.get("platform") or "") != platform:
+                continue
+            if signal_type and str(payload.get("signal_type") or "comment") != signal_type:
+                continue
+            try:
+                if int(payload.get("score") or 0) < int(min_score):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            body = {k: v for k, v in payload.items() if k != "event"}
+            yield f"event: signal_dot\ndata: {json.dumps(body, separators=(',', ':'), default=str)}\n\n"
+    finally:
+        reader.cancel()
+
+
+async def _read_signal(sub: Any, out: asyncio.Queue) -> None:
+    try:
+        async for message in sub.messages():
+            if isinstance(message, dict):
+                out.put_nowait(dict(message))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return

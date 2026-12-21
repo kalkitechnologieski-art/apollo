@@ -303,6 +303,12 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_signals` (
   occurred_at DATETIME(3) NOT NULL,
   collected_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   rule_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  -- Live Signal Map classification (blueprint §4): one of comment | review | hiring, plus the facts a
+  -- review or a hiring signal carries. Bounded here so the map filters on columns the schema owns.
+  signal_type   VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'comment',
+  rating_stars  DECIMAL(2,1) NULL,
+  job_title     VARCHAR(180) NULL,
+  salary_band   VARCHAR(100) NULL,
   -- The blueprint's de-duplication key: one platform, one entity, one URL
   -- is one signal, however many times a poll walks past it.
   --
@@ -317,6 +323,7 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_signals` (
   -- a second sha256 column plus a trigger on every insert.
   UNIQUE KEY uq_signal_origin (platform, entity_id, source_url(191)),
   KEY idx_signal_time (org_id, occurred_at),
+  KEY idx_map_live (org_id, signal_type, platform, collected_at),
   KEY idx_signal_entity (entity_id, collected_at),
   KEY idx_signal_rule (rule_id, occurred_at),
   CONSTRAINT fk_signal_entity FOREIGN KEY (org_id, entity_id)
@@ -327,7 +334,9 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_signals` (
   CONSTRAINT chk_signal_url CHECK (
     source_url REGEXP '^https?://' AND CHAR_LENGTH(source_url) <= 500
   ),
-  CONSTRAINT chk_signal_kind CHECK (CHAR_LENGTH(TRIM(signal_kind)) BETWEEN 1 AND 48)
+  CONSTRAINT chk_signal_kind CHECK (CHAR_LENGTH(TRIM(signal_kind)) BETWEEN 1 AND 48),
+  CONSTRAINT chk_signal_map_type CHECK (signal_type IN ('comment','review','hiring')),
+  CONSTRAINT chk_signal_rating CHECK (rating_stars IS NULL OR rating_stars BETWEEN 1.0 AND 5.0)
 ) ENGINE=InnoDB ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8
   DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 

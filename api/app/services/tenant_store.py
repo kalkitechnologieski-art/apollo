@@ -51,6 +51,17 @@ SIGNAL_SELECT = "SELECT id, platform, entity_id, source_url, signal_kind, headli
 # `uq_signal_origin (platform, entity_id, source_url(191))` is the idempotency key a collector
 # re-polling depends on, and `chk_signal_occurred` requires occurred_at <= collected_at, so the
 # refresh keeps the original first sighting and never moves it forward past the collection time.
+MAP_SIGNALS = (
+    "SELECT s.id, s.entity_id, s.platform, s.signal_kind, s.signal_type, s.source_url, s.headline, s.body, "
+    "s.occurred_at, s.collected_at, s.rating_stars, s.job_title, s.salary_band, "
+    "e.name, e.entity_role, e.consumer_score, e.crm_stage, e.espo_lead_id, e.phone, e.email, e.company, "
+    "e.pin_code, e.lat, e.lng "
+    "FROM osint_signals s JOIN osint_entities e ON e.org_id = s.org_id AND e.id = s.entity_id "
+    "WHERE s.org_id = %s AND s.collected_at >= %s AND e.lat IS NOT NULL AND e.lng IS NOT NULL "
+    "AND (%s IS NULL OR s.platform = %s) AND (%s IS NULL OR s.signal_type = %s) "
+    "AND (%s IS NULL OR e.consumer_score >= %s) AND (%s IS NULL OR e.pin_code = %s) "
+    "ORDER BY s.collected_at DESC LIMIT %s"
+)
 SIGNAL_INSERT = "INSERT INTO osint_signals (id, org_id, entity_id, platform, signal_kind, source_url, headline, " \
                 "body, occurred_at, collected_at, rule_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) " \
                 "ON DUPLICATE KEY UPDATE headline = VALUES(headline), body = VALUES(body), " \
@@ -298,6 +309,25 @@ class TenantStore:
             out["source_url"] = provenance.get("source_url")
         out["identifiers"] = await self.list_identifiers(entity_id)
         return out
+
+    async def map_signals(self, *, platform: str | None = None, signal_type: str | None = None,
+                          hours: int = 24, min_score: int | None = None, pin_code: str | None = None,
+                          limit: int = 600) -> list[dict[str, Any]]:
+        """Live Signal Map snapshot: this org's geocoded signals joined to their consumer, newest first.
+
+        Every filter is a bound parameter and the statement is org-predicated on both sides of the
+        join (`e.org_id = s.org_id`) so a stray entity_id can never pull a foreign row onto the map.
+        Only rows that actually carry coordinates are returned — an unlocated lead is not a pin.
+        """
+        since = epoch_to_dt(int(time.time()) - int(hours) * 3600)
+        rows = await self._db.fetch(MAP_SIGNALS, (
+            self.org_id, since,
+            platform, platform,
+            signal_type, signal_type,
+            min_score, min_score,
+            pin_code, pin_code,
+            min(limit, 2000)))
+        return [dict(r) for r in rows]
 
     async def update_entity(self, entity_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
         columns = [c for c in patch if c in _UPDATABLE_ENTITY]

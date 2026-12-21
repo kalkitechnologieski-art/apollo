@@ -151,7 +151,7 @@ GET    /orgs  POST /orgs/{id}/approve  POST /orgs/{id}/suspend   POST /orgs/{id}
 GET/PUT /org/settings  GET/PUT /org/brand  GET/POST /org/credentials  DELETE /org/credentials/{id}  GET /org/members  POST /org/invites
 GET   /taps  POST /taps/{id}/approve  POST /taps/{id}/reject        (the Tap Law surface)
 POST  /leads/{id}/suppress     (blacklist and restore: the `suppression_reason` the outreach gate reads)
-GET   /map/india  (PIN geocoder + live counts)
+GET   /map/india  (PIN geocoder + live counts)   GET /map/signals   GET /stream/map (live signal-dot SSE)
 ```
 
 Industry and connector surface (the parts that make "many industries, one build" true):
