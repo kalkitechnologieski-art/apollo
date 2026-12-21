@@ -1,0 +1,95 @@
+-- =====================================================================
+-- KALKI OS · db/provision/drop-org.sql.in · MariaDB 11 only
+-- =====================================================================
+-- Deprovisioning, as the clean reverse of create-org.sql.in + grants.sql.in.
+-- api/app/services/provisioner.py::drop() renders ONLY this file, and it
+-- supplies ONLY three values: {{ORG8}}, {{SCHEMA}}, {{TUSER}}. There is no
+-- TPASSWORD and there must never be one here — drop runs on an org that is
+-- being thrown away, and a template that needs the credential would have to
+-- re-derive it from a live KALKI_TENANT_DB_SECRET to erase an account.
+-- Any other double-brace placeholder in this file makes render() refuse to run it, which is
+-- the correct outcome: an unbound name reaching DROP DATABASE is not a typo,
+-- it is a wildcard.
+--
+-- org={{ORG8}}  schema={{SCHEMA}}  user={{TUSER}}
+--
+-- THIS DELETES A COMPANY'S DATA. Nothing in the SQL can enforce the
+-- precondition, because the precondition lives in kalki_control.orgs.status
+-- and drop() is deliberately given no handle on the control schema — the same
+-- reason the tenant account has none. So the rule is enforced one level up, in
+-- the caller, and it is not negotiable there either: the org row must read
+-- 'archived', and the R2/DuckDB export must have completed and been
+-- restore-listed, before this file is rendered. 001-control.sql keeps every
+-- audit row precisely so this moment is answerable after the data is gone;
+-- infra/06-canary.md is what runs it against a throwaway org instead of
+-- against the first real customer.
+--
+-- ORDER IS ACCESS FIRST, DATA SECOND. The three statements below are not
+-- interchangeable:
+-- =====================================================================
+
+-- 1. Cut the privileges before touching the bytes. Revoking drops every
+-- mysql.db row for the account, and MariaDB re-resolves database privileges per
+-- statement, so a tenant pool that is still open starts failing 1142 on its next
+-- query immediately. If the database were dropped first, an in-flight worker
+-- would get 1146 "table doesn't exist" and its retry logic would treat a
+-- deprovisioned company as a transient fault — retrying forever against a schema
+-- that is already gone, and writing a failure row into a ledger nobody will
+-- read. Deny, then destroy, so every error downstream means the one thing.
+--
+-- The same belt as grants.sql.in, and it earns its place twice over here: on an
+-- org provisioned before this file existed, the grant may be on an unescaped
+-- `kalki_t_{{ORG8}}` pattern whose underscores were wildcards. Revoking by
+-- account, with no ON clause, clears that row whichever spelling created it.
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{{TUSER}}'@'%';
+
+-- 2. Remove the identity. IF EXISTS because drop is replayed: the second call
+-- after a success must report "nothing left to do", not fail halfway and leave a
+-- human deciding which of the three statements ran. DROP USER also removes the
+-- account's grants and resource limits in the same breath, which is why step 1
+-- is not simply redundant — step 1 is what protects the window BEFORE the user
+-- is removed, and the two together mean there is no instant at which a dead
+-- tenant's credentials still open a live schema.
+DROP USER IF EXISTS '{{TUSER}}'@'%';
+
+-- 3. Remove the data. Every table, every FULLTEXT auxiliary table, the
+-- schema-level charset, all of it, in one statement. InnoDB releases the
+-- tablespaces asynchronously after this returns, so `du` on the datadir lags by
+-- seconds; on a box with 1.1 GB of RAM floor that delay is worth knowing before
+-- someone concludes drop-org "did not free anything" and reaches for a manual
+-- rm of the ibd files, which is how a server gets started again with an orphaned
+-- tablespace and refuses to open.
+--
+-- This is also the only statement in db/ that cannot be tested by a green build:
+-- a dropped schema stays dropped. If you are reading this because drop-org ran
+-- against the wrong org8, the recovery is the R2 archive plus
+-- backup.sh's nightly dump, in that order, and the audit trail in
+-- kalki_control is intact because audit_log carries no foreign key onto
+-- orgs and no DELETE privilege for anyone.
+DROP DATABASE IF EXISTS `{{SCHEMA}}`;
+
+-- =====================================================================
+-- WHAT IS DELIBERATELY NOT HERE
+--   * No DELETE FROM kalki_control.orgs / memberships / audit_log. The
+--     org row is the tenant's identity and the ledger is the owner's answer to
+--     "what did we do in there"; both outlive the schema by design.
+--   * No data-wipe-but-keep-the-account variant. That is a different operation
+--     with a different blast radius, and the supported way to get it is this
+--     file followed by create-org.sql.in, apply-tenant.sh and grants.sql.in
+--     again — same derived password, same schema name, so the app's cached
+--     tenant handle keeps working. A fourth template that half-does this is how
+--     a tenant ends up with the schema of one org and the row of another.
+--   * No RENAME TABLE / detach-tablespace fast path. It looks cheaper and it
+--     leaves a schema whose history is inseparable from the org that will be
+--     provisioned into that name next.
+--
+-- PROOF after drop, as root on the mariadb container:
+--   SHOW GRANTS FOR '{{TUSER}}'@'%';      -> ERROR 1141 (no such user). A
+--                                             grant listing here means drop did
+--                                             not run, not that it failed.
+--   SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
+--     WHERE SCHEMA_NAME = '{{SCHEMA}}';   -> empty.
+--   SELECT user, host FROM mysql.global_priv WHERE user = '{{TUSER}}';
+--     -> empty. mysql.user is a view over global_priv in MariaDB 10.4+; query
+--        the base table or an orphaned row will smile at you.
+-- =====================================================================

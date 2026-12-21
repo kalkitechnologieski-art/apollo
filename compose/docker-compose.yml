@@ -1,0 +1,1071 @@
+# KALKI OS — deploy layer. CONTRACT.md §7 is law for every number below.
+#
+# ─── Resident ceiling arithmetic (the reason this file looks paranoid) ────────
+#   kalki-api        480 MB   §7
+#   kalki-worker     260 MB   §7
+#   mariadb          260 MB   §7
+#   espocrm          450 MB   §7
+#   redis             96 MB   §7
+#   searxng           96 MB   §7
+#   freellmapi        80 MB   §7
+#   sablier           48 MB   §7
+#   caddy             64 MB   <- chosen here; §7 is silent about the proxy, and 64 MB
+#                                is generous against the ~25 MB it actually holds
+#   ─────────────────────────
+#   SUM OF CEILINGS        1,834 MB
+#   EXPECTED STEADY RSS ~1,195 MB (api 300 · worker 180 · mariadb 240 · espocrm 260 ·
+#                                redis 20 · searxng 70 · freellmapi 35 · sablier 15 · caddy 20)
+#   Plan against the ceiling. Live with the RSS. Never be surprised by the ceiling.
+#
+#   Box today: 2,464 MB available · swap 256 MB already 100% used · 2 cores with
+#   /proc/pressure/cpu some avg10 = 29.3% · disk 83% of 59 GB (~10 GB free).
+#   2,464 - 1,834 = 630 MB of slack. The house floor is >=1,100 MB free after anything
+#   new, so DO NOT `docker compose up` this stack on top of the fleet as it stands.
+#   It clears the floor only after BOTH frees land:
+#     WAHA retired for the Cloud API path .............. ~408 MB back
+#     OmniRoute moved to Node B ........................ ~220 MB back
+#   2,464 + 408 + 220 - 1,834 = 1,258 MB free -> clears 1,100 by 158 MB.
+#   Break-even is OmniRoute >= 62 MB, so the WAHA retire is the hard dependency and
+#   OmniRoute is the margin. Measure both with `docker stats --no-stream` before the
+#   first up; a number in this file that nobody measured is a wish.
+#
+#   WHAT THE 1,834 DOES NOT CONTAIN (this is the whole reason Sablier is here):
+#     presenton wake ......... 700 MB ceiling
+#     novnc-login wake ....... 700 MB ceiling
+#     §7 Tier2 browser scope .. 1,100 MB MemoryMax — a host `systemd-run --scope`, not
+#                               a container, so no cgroup in this file can bound it
+#   Any ONE of those three is affordable. Two at once is 1.4-1.8 GB of burstable demand
+#   on top of 1,834 MB resident, and that is precisely how lead-engine gets OOM-killed.
+#   The serializer is worker/gate (one Tier2 scope at a time, no wake while a scope is
+#   live); Sablier's per-group concurrency 1 is the backstop. Neither lives in this file.
+#
+#   CPU: ceilings sum to 8.5 (6.5 resident) against 2 physical cores. cpu.max is a rate
+#   limiter, not a reservation, so the overcommit is legal — what it means is that in a
+#   burst everything gets throttled at its own number and stall grows. Memory is where a
+#   breach leaves a corpse; CPU is where a breach leaves 400 ms. Nothing here gets a
+#   reservation, because a reservation on this box is a promise to lead-engine you cannot keep.
+#
+#   DISK: 10 MB x 3 files per service = 330 MB of logs worst case across 11 services,
+#   against ~10 GB free. Images are the bigger risk. `docker image prune -f` belongs in
+#   scripts/deploy.sh: a full disk takes mariadb down before it takes anything else down,
+#   because mariadb is the only one here writing continuously.
+#
+# ─── House rules this file encodes ──────────────────────────────────────────
+#   * publish nothing on 0.0.0.0. Caddy's :443 is the only public socket in the stack.
+#   * `mem_swappiness: 0` everywhere: with swap already exhausted, letting a container
+#     page is not a spill, it is a 40-second box-wide stall that lead-engine pays for.
+#     We do NOT set memswap_limit — the host has no free swap left to limit, so writing
+#     it here would be fiction. Swappiness is the enforceable half; the ceiling is the rest.
+#   * flat `mem_limit`/`cpus` keys, not `deploy.resources`: this box runs docker compose,
+#     not swarm, and the flat form is the one that actually writes the cgroup.
+#   * a missing secret stops the deploy. Half-configured is worse than down.
+#
+#   UID note: images here that need to write do so as uid 0 with every capability dropped.
+#   That is not root in the permission sense — without CAP_DAC_OVERRIDE a uid-0 process
+#   still fails on file bits, which is exactly the property we want from cap_drop: [ALL].
+#   The named volumes are created root-owned on first use, so the writes land. If you
+#   switch a service to a non-root `user:`, chown the volume in scripts/deploy.sh first,
+#   or the service dies with EACCES on a path you cannot see from the log line.
+
+name: kalki-os
+
+x-logging: &kalki-logging
+  driver: json-file
+  # 10 MB x 3 = 30 MB per service, bounded even when a service decides to narrate a
+  # full-table scan. An uncapped json-file driver on 10 GB of free disk is a
+  # database outage with a two-day fuse.
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  # ── the only public listener ───────────────────────────────────────────────
+  caddy:
+    image: ${KALKI_CADDY_IMAGE:-caddy:2}
+    container_name: kalki-caddy
+    restart: unless-stopped
+    init: true
+    mem_limit: 64m
+    mem_swappiness: 0
+    cpus: 0.25
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # NET_BIND_SERVICE for one port on one container in the whole stack. Every other
+    # service listens above 1024 inside its own namespace and reaches the host through
+    # a 127.0.0.1 mapping, so if this cap appears anywhere else, someone is cheating.
+    # CHOWN/SETUID/SETGID are the entrypoint's own privilege-drop path.
+    cap_add: [NET_BIND_SERVICE, CHOWN, SETUID, SETGID]
+    networks: [kalki-net]
+    ports:
+      - "443:443"
+      # Still exactly one published socket. Certificates are ordered with ACME TLS-ALPN-01, which the
+      # CA proves over :443 itself, so dropping the DNS provider did NOT cost a second inbound port.
+      # admin API stays inside the container on 127.0.0.1:2019; /config and /load on a
+      # reachable admin endpoint is remote code execution, and publishing it "just for
+      # the healthcheck" is how that happens. 2019 is not mapped.
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certs + OCSP cache must survive a recreate. Losing them means re-issuing on
+      # every boot, and Let's Encrypt has a weekly duplicate-cert window, not infinite retries.
+      - kalki-caddy-data:/data
+      - kalki-caddy-config:/config
+    environment:
+      KALKI_API_HOST: ${KALKI_API_HOST:?required}
+      KALKI_TLS_EMAIL: ${KALKI_TLS_EMAIL:?required}
+    healthcheck:
+      # busybox wget is in the alpine image; the admin /health endpoint answers 200
+      # only when the server finished provisioning, so a half-loaded config is unhealthy
+      # rather than quietly serving 404s for a day.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    depends_on:
+      kalki-api:
+        condition: service_healthy
+      # NOT sablier: sablier fronts two scale-to-zero UIs only. Coupling boot order to
+      # it means a wake daemon that is down takes the API down with it at `up` time.
+    logging: *kalki-logging
+
+  # ── control gateway (CONTRACT §1, 480m / 1.5) ─────────────────────────────
+  # service key = DNS name the Caddyfile proxies to (kalki-api:8000). Renaming this key
+  # silently breaks every route: Caddy fails to resolve and answers 502 on the whole origin.
+  kalki-api:
+    image: kalki-api:${KALKI_IMAGE_TAG:?required}
+    build:
+      context: ../api
+    container_name: kalki-api
+    restart: unless-stopped
+    init: true
+    mem_limit: 480m
+    mem_swappiness: 0
+    cpus: 1.5
+    # 480 MB holding uvicorn + argon2id (m=65536,t=3,p=4 is a ~64 MB allocation per
+    # concurrent verify) + an asyncmy pool of 10. Two more simultaneous password logins
+    # than that and the OOM killer picks the gateway, mid-request, with a 502 the console
+    # cannot explain. pids_limit is why the pool is capped rather than elastic.
+    pids_limit: 128
+    # Read-only rootfs with no CAP_SYS_ADMIN means any "convenient" write to /app or /tmp
+    # fails here at first contact — which is the correct time to find out. That is an
+    # api/ change (tempfiles under /tmp only, and /tmp is a tmpfs below), not a loosening.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # No cap_add at all. The Tier2 browser launch is NOT this container's job: api asks
+    # the host's kalki-session-agent (infra/) over its socket to open the systemd scope.
+    # The day someone mounts /var/run/docker.sock here to "simplify" that, cap_drop is
+    # theatre and the box has no owner.
+    networks: [kalki-net, kalki-internal]
+    ports:
+      - "127.0.0.1:8000:8000"   # host-side curl for the verify gates only
+    volumes:
+      # The provisioning templates. Mounted :ro and NOT world/group-writable on
+      # the host, because provisioner.py refuses to execute a template whose
+      # st_mode has S_IWGRP or S_IWOTH set: a writable DDL template is an
+      # injection route into every tenant created after it. chmod 0644 the three
+      # .sql.in files in db/provision on the host, once.
+      - ${KALKI_DB_DIR:-/opt/kalki/db}/provision:/opt/kalki/db/provision:ro
+      # DuckDB: one file per org. rw for the sidecar files, subpath keeps it off root.
+      - type: volume
+        source: kalki-duck
+        target: /var/lib/kalki/duck
+        volume: {subpath: duck}
+      # The 19k India PIN file is bind-mounted, not baked into two images: one copy on
+      # 10 GB of free disk, and a refresh does not trigger an api+worker rebuild.
+      # :ro is safe ONLY because the PIN db is built with journal_mode=delete — a
+      # WAL-mode SQLite on a read-only mount cannot replay its -wal sidecar and opens
+      # as a corrupt database. db/ owns that build step; verify-geodata asserts it.
+      - ${KALKI_GEODATA_DIR:-/opt/kalki/geodata}:/var/lib/kalki/geodata:ro
+      - type: volume
+        source: kalki-collector-cache
+        target: /var/cache/kalki
+        read_only: true
+        volume: {subpath: collectors}
+    environment:
+      # NAMES ARE NOT NEGOTIABLE: every key below is spelled exactly as
+      # api/app/core/config.py::Settings.load reads it. config.py collects a
+      # `problems` list and refuses to boot on anything it does not recognise, so
+      # an invented name here (KALKI_CONTROL_DSN, KALKI_MASTER_KEY,
+      # KALKI_BLINDING_SECRET, KALKI_COOKIE_SECURE, KALKI_DB_POOL_SIZE were all
+      # here) does not fail loudly — it fails as a missing variable, which reads
+      # as a broken secret. The api has no DSN variable at all: host, port, user,
+      # password and database are separate keys, and the tenant DSN is never
+      # configured, only derived per request from org8 + KALKI_TENANT_DB_SECRET.
+      #
+      # There is also no trusted-proxy variable in config.py: origin checking is
+      # KALKI_ALLOWED_ORIGINS plus the header scrub in the Caddyfile. If you want
+      # X-Forwarded-For to be believed, that is an api change and a Caddy change
+      # in one commit, not a line added here.
+      KALKI_ENV: ${KALKI_ENV:-production}
+      # --- secrets (never echoed; see compose/.env.example) ---
+      KALKI_JWT_SECRET: ${KALKI_JWT_SECRET:?required}
+      KALKI_ENVELOPE_KEY: ${KALKI_ENVELOPE_KEY:?required}
+      KALKI_CAPABILITY_SECRET: ${KALKI_CAPABILITY_SECRET:?required}
+      KALKI_WEBHOOK_SECRET: ${KALKI_WEBHOOK_SECRET:?required}
+      KALKI_TENANT_DB_SECRET: ${KALKI_TENANT_DB_SECRET:?required}
+      # --- control plane: the request-path identity, never a privileged one ---
+      # KALKI_DB_USER must stay kalki_api: config.py rejects any other value
+      # outright, because a different name means the gateway was started with an
+      # account that could hold tenant privileges.
+      KALKI_DB_HOST: mariadb
+      KALKI_DB_PORT: "3306"
+      KALKI_DB_USER: kalki_api
+      # One host variable for one account. mariadb bootstraps kalki_api from
+      # KALKI_DB_API_PASSWORD and kalki-worker authenticates with the same name; this
+      # used to read ${KALKI_DB_PASSWORD:?}, so `docker compose up` asked the operator for
+      # two secrets that had to be identical and reported no failure when they were not —
+      # the api then died on errno 1045 while the worker happily connected. The
+      # in-container key stays KALKI_DB_PASSWORD because that is what config.py reads.
+      KALKI_DB_PASSWORD: ${KALKI_DB_API_PASSWORD:?required}
+      KALKI_DB_NAME: kalki_control
+      # --- provisioning identity: separate account, separate privileges ---
+      # config.py refuses to start if KALKI_PROVISION_USER == KALKI_DB_USER, and
+      # requires the password in production/staging; if either is empty the
+      # provisioner degrades to DisabledProvisioner and approval answers 503
+      # instead of half-creating a tenant. The templates must be readable INSIDE
+      # this container at KALKI_PROVISION_DIR, hence the :ro mount above.
+      KALKI_PROVISION_USER: ${KALKI_PROVISION_USER:?required}
+      KALKI_PROVISION_PASSWORD: ${KALKI_PROVISION_PASSWORD:?required}
+      KALKI_PROVISION_DIR: /opt/kalki/db/provision
+      # Tenant connections are opened to the same server, on the same port, as
+      # the same host the api reaches for control — but with a derived
+      # user/password. KALKI_TENANT_DB_HOST exists so a future split (read
+      # replica, proxy) can be expressed without touching config.
+      KALKI_TENANT_DB_HOST: mariadb
+      KALKI_TENANT_DB_PORT: "3306"
+      KALKI_TENANT_DB_SECRET: ${KALKI_TENANT_DB_SECRET:?required}
+      # --- pools ---
+      # 6 max on control against mariadb's max_connections=40 and one tenant
+      # pool of 8 per org account (db/provision/create-org.sql.in ceilings the
+      # account at 12). Raising either without raising the other turns a busy
+      # org into ER_CON_COUNT_ERROR for the next one.
+      KALKI_CONTROL_POOL_MIN: ${KALKI_CONTROL_POOL_MIN:-1}
+      KALKI_CONTROL_POOL_MAX: ${KALKI_CONTROL_POOL_MAX:-6}
+      KALKI_TENANT_POOL_MAX: ${KALKI_TENANT_POOL_MAX:-8}
+      KALKI_TENANT_POOL_IDLE_S: ${KALKI_TENANT_POOL_IDLE_S:-120}
+      KALKI_TENANT_REAPER_S: ${KALKI_TENANT_REAPER_S:-30}
+      # --- identity / session shape (CONTRACT §3) ---
+      KALKI_ACCESS_TTL_S: "900"
+      KALKI_REFRESH_TTL_S: "604800"
+      KALKI_IMPERSONATION_TTL_S: "1800"
+      # Hard-coded rather than ${...}: CONTRACT §3 sets these numbers, and a
+      # rate limit that can be relaxed from .env is a rate limit that will be,
+      # by whoever is debugging a 429 at 2 a.m.
+      KALKI_AUTH_IP_PER_MIN: "10"
+      KALKI_AUTH_ACCOUNT_PER_15MIN: "5"
+      KALKI_ORG_PER_MIN: "20"
+      KALKI_LOCKOUT_BASE_S: "900"
+      KALKI_LOCKOUT_MAX_S: "3600"
+      # Cookies are __Host- prefixed, which requires Secure, which requires HTTPS:
+      # the only way to run over plain http locally is the explicit opt-in below,
+      # and config.py then DROPS the __Host- prefix and says so in /ops/health.
+      # Never set this to 1 alongside a public listener.
+      KALKI_ALLOW_INSECURE_COOKIES: ${KALKI_ALLOW_INSECURE_COOKIES:-}
+      KALKI_ALLOWED_ORIGINS: ${KALKI_ALLOWED_ORIGINS:?required}
+      # --- bodies, SSE, limits ---
+      KALKI_BODY_LIMIT: ${KALKI_BODY_LIMIT:-16384}
+      KALKI_BULK_BODY_LIMIT: ${KALKI_BULK_BODY_LIMIT:-131072}
+      KALKI_SSE_HEARTBEAT_S: ${KALKI_SSE_HEARTBEAT_S:-15}
+      KALKI_SSE_MAX_S: ${KALKI_SSE_MAX_S:-1800}
+      # --- Tap Law caps (CONTRACT §7; 100/day is FINAL) ---
+      # Deliberately literals, not ${...}: config.py defaults match them, and the
+      # value that must never be negotiable from the environment is the ceiling on
+      # how many people get emailed. db/tenant/001-tenant.sql enforces 1..100 at
+      # the row, so a cap raised here would still fail at the ledger.
+      KALKI_COLD_EMAIL_PER_DAY: "100"
+      KALKI_WHATSAPP_PER_DAY: "10"
+      KALKI_WHATSAPP_PER_HOUR: "2"
+      KALKI_WHATSAPP_MIN_GAP_S: "1800"
+      KALKI_SEND_WINDOW_START: "9"
+      KALKI_SEND_WINDOW_END: "23"
+      # --- files the gateway reads, mounted above ---
+      KALKI_PIN_DB: /var/lib/kalki/geodata/pins.sqlite3
+      KALKI_PWNED_FILE: /var/lib/kalki/geodata/pwned-prefixes.txt
+      # --- the only integration the api reaches directly ---
+      KALKI_REDIS_URL: redis://redis:6379/0
+      # The CRM endpoint is a deployment fact, so it is config: `organization_settings` (001-control)
+      # holds only the tap-law numbers and has never had a crm_base_url or crm_credential_id column.
+      # espocrm_sync read those two absent keys anyway, so every CRM call answered 409 and the console
+      # showed an unreachable CRM instead of an unconfigured one. Empty here means the lane is off and
+      # the api says exactly that. Set it to the https origin Caddy serves for espocrm — not
+      # http://espocrm:8080 — because config.py refuses a non-https base, and the tenant's own link to
+      # the CRM has to be the same origin they will actually open.
+      KALKI_CRM_BASE_URL: ${KALKI_CRM_BASE_URL:-}
+      # No search / LLM / origin keys here, deliberately. searxng and freellmapi are consumed by
+      # presenton and the worker; the api's CORS allowlist is KALKI_ALLOWED_ORIGINS above. A name here
+      # that nothing reads is a configured lane that does not exist.
+      # --- smtp: config.py requires all five keys together or none ---
+      KALKI_SMTP_HOST: ${KALKI_SMTP_HOST:-}
+      KALKI_SMTP_PORT: ${KALKI_SMTP_PORT:-587}
+      KALKI_SMTP_USER: ${KALKI_SMTP_USER:-}
+      KALKI_SMTP_PASSWORD: ${KALKI_SMTP_PASSWORD:-}
+      KALKI_SMTP_FROM: ${KALKI_SMTP_FROM:-}
+    healthcheck:
+      # /api/v1/ops/health (CONTRACT §5) is the only route here that answers without a
+      # session, and it must say nothing you would not say out loud. 40 s start period:
+      # argon2 + pool warm on a throttled core is slow the first time and that is not a failure.
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ops/health',timeout=4).status==200 else 1)\""]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 30s   # >15 s access TTL: in-flight taps must finish or you get a
+                             # consumed capability with no write, which the owner reads as a silent no
+    logging: *kalki-logging
+
+  # ── ARQ consumer (CONTRACT §7, 260m / 1.0) ────────────────────────────────
+  # service key = the DNS name worker/ config points at for its own health and for the
+  # heartbeat key that api's ops/health reads.
+  kalki-worker:
+    image: kalki-worker:${KALKI_IMAGE_TAG:?required}
+    build:
+      context: ../worker
+    container_name: kalki-worker
+    restart: unless-stopped
+    init: true
+    mem_limit: 260m
+    mem_swappiness: 0
+    cpus: 1.0
+    # Collectors hold a page + a parsed table + a batch in flight. 260 MB is why a
+    # collector must stream rows into DuckDB instead of returning a list. When a job
+    # legitimately needs more than this it does not get a bigger container: it gets
+    # status='sniped_oom' in enrichment_jobs and the Tier2 scope path, per CONTRACT §6.
+    pids_limit: 96
+    read_only: true
+    tmpfs:
+      - /tmp:size=96m,mode=1777   # scrape artefacts + sqlite temp; charged to the 260m above
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    networks: [kalki-net, kalki-internal]
+    volumes:
+      - type: volume
+        source: kalki-duck
+        target: /var/lib/kalki/duck
+        volume: {subpath: duck}
+        # rw on purpose even though the worker only reads: DuckDB needs .wal/.shm beside
+        # the file and a read-only mount turns a read into SQLITE_CANTOPEN. rw here is not
+        # write authority — kt_<slug> grants are, and the file name is org8 from the token.
+      - type: volume
+        source: kalki-collector-cache
+        target: /var/cache/kalki
+        volume: {subpath: collectors}
+      - ${KALKI_GEODATA_DIR:-/opt/kalki/geodata}:/var/lib/kalki/geodata:ro
+    environment:
+      # NAMES ARE NOT NEGOTIABLE, and this block used to be the proof. It set KALKI_CONTROL_DSN,
+      # KALKI_MASTER_KEY, KALKI_REDIS_HOST/PORT/DB; worker/settings.py reads KALKI_MARIADB_HOST,
+      # KALKI_REDIS_URL, KALKI_TENANT_DB_SECRET. Zero overlap, so the worker would have fallen back to
+      # db_host=127.0.0.1 — inside a container, the container itself — and every job would have failed
+      # to connect while the config looked complete. scripts/verify-env-contract.py fails the build on
+      # that class now. The authoritative list is worker/settings.py::ENV_KEYS.
+      #
+      # The worker gets NO KALKI_JWT_SECRET: a consumer that can mint sessions turns one stolen
+      # container into a total compromise. It also gets NO envelope key, which an earlier revision
+      # granted on the theory that this process decrypts tenant credentials. It does not:
+      # tenancy.CredentialResolver takes an injected `decrypt` and the api owns the key schedule, so
+      # this container holds the queue, the control DML account, and the derivation secret — nothing
+      # that mints a session or opens every org's connector token.
+      KALKI_PROFILE: ${KALKI_ENV:-production}
+      # redis is the queue, the throttle and the lock table. A URL, not host+port+db, because that is
+      # the one form redis-py and arq both accept without a per-caller assembly step.
+      KALKI_REDIS_URL: redis://redis:6379/0
+      KALKI_MARIADB_HOST: mariadb
+      KALKI_MARIADB_PORT: "3306"
+      KALKI_MARIADB_USER: kalki_api
+      KALKI_MARIADB_DATABASE: kalki_control
+      KALKI_MARIADB_PASSWORD: ${KALKI_DB_API_PASSWORD:?required}
+      # Derived, never stored: kt_<org8>'s password is HMAC(KALKI_TENANT_DB_SECRET, "kt|v1|"+org8),
+      # the same rule db/provision/grants.sql.in creates the account with. A static tenant password
+      # here would authenticate against nothing.
+      KALKI_TENANT_DB_SECRET: ${KALKI_TENANT_DB_SECRET:?required}
+      KALKI_TENANT_POOL_MAX: ${KALKI_TENANT_POOL_MAX:-2}
+      KALKI_WORKER_MAX_JOBS: ${KALKI_WORKER_MAX_JOBS:-2}
+      KALKI_JOB_TIMEOUT_S: ${KALKI_JOB_TIMEOUT_S:-300}
+      KALKI_TICK_SECONDS: ${KALKI_TICK_SECONDS:-90}
+      KALKI_TICK_JOBS: ${KALKI_TICK_JOBS:-8}
+      # Tier2 browser scopes are systemd-run units on the HOST, so no container limit bounds them; the
+      # floor is the number that protects lead-engine. Enabled only once the owner has run the host prep.
+      KALKI_TIER2_ENABLED: ${KALKI_TIER2_ENABLED:-false}
+      KALKI_TIER2_MEM_FLOOR_MB: ${KALKI_TIER2_MEMORY_FLOOR_MB:-1500}
+      KALKI_TIER2_MEM_MAX_MB: ${KALKI_TIER2_MEMORY_MAX_MB:-1100}
+      KALKI_BOX_TOTAL_RAM_MB: ${KALKI_BOX_TOTAL_RAM_MB:-6144}
+      KALKI_PIN_DB_PATH: /var/lib/kalki/geodata/india_pin.sqlite
+      KALKI_DUCK_ROOT: /var/lib/kalki/duck
+      KALKI_ARCHIVE_STAGING_ROOT: /var/lib/kalki/archive-staging
+      # Archive lane is optional by design: build_object_store() returns None when bucket+endpoint are
+      # empty and archive_monthly degrades to a duck-only write. `:?required` here would make a box
+      # without R2 refuse to boot a queue that does not need it.
+      KALKI_R2_BUCKET: ${KALKI_R2_BUCKET:-}
+      KALKI_R2_ENDPOINT: ${KALKI_R2_ENDPOINT:-}
+      KALKI_R2_ACCESS_KEY: ${KALKI_R2_ACCESS_KEY:-}
+      KALKI_R2_SECRET_KEY: ${KALKI_R2_SECRET_KEY:-}
+      KALKI_R2_REGION: ${KALKI_R2_REGION:-auto}
+    # No healthcheck block here ON PURPOSE: worker/Dockerfile ships a HEALTHCHECK that runs
+    # worker.settings.probe(), which now checks the loop's beat as well as redis and the control
+    # schema. Repeating that probe in YAML is what rotted here before — the last version read
+    # os.environ['KALKI_REDIS_HOST'] and a redis key no code wrote, so the container was permanently
+    # unhealthy while the worker was fine, and the key it looked for (`k:ops:worker:tick`) does not
+    # exist in the worker's keyspace. One probe, in one language, next to the code that writes it.
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # NOT api: enqueueing does not need the gateway, and depending on it would restart
+      # the consumer on every gateway deploy, mid-collection, for no reason.
+    stop_grace_period: 60s   # let the current job checkpoint; SIGKILL at 10 s leaves a
+                             # running enrichment_job row that nothing will ever revisit
+    logging: *kalki-logging
+
+  # ── one mysqld for kalki_control + every kalki_t_* + espo (CONTRACT §7, 260m / 1.0) ──
+  mariadb:
+    image: ${KALKI_MARIADB_IMAGE:-mariadb:11}
+    container_name: kalki-mariadb
+    restart: unless-stopped
+    mem_limit: 260m
+    mem_swappiness: 0
+    cpus: 1.0
+    # threads ~= 40 connections + ~25 InnoDB/purge/IO threads + the probe's own fork.
+    # A breach here answers ER_CANT_CREATE_THREAD, which reads exactly like an exhausted
+    # connection pool — the cheaper of the two failures, and the one that keeps the box up.
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # CHOWN/SETUID/SETGID/FOWNER are the entrypoint's chown-then-drop-to-mysql dance.
+    # SYS_NICE is deliberately absent: mysqld logs "failed to set priority" and runs
+    # perfectly. That line in the log is expected, not an incident, and someone will
+    # "fix" it by adding the cap and losing the audit trail that nothing here can renice.
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER]
+    # Internal network ONLY. No ports block: on an internal network Docker will not
+    # publish anything anyway, and adding a 127.0.0.1 mapping to reach the CLI is the
+    # breach the publish rule exists to prevent. Use `docker exec -it kalki-mariadb mariadb`.
+    networks: [kalki-internal]
+    volumes:
+      - kalki-mariadb:/var/lib/mysql
+      # No geodata mount here on purpose: the PIN file is read by the api and the worker as
+      # SQLite, never imported into mysqld. Every extra bind on this container is another
+      # path a mysqld running as uid 0 could be made to write on a filesystem at 83%.
+    command:
+      # 128 M of the 260 M ceiling, and the whole design follows from that one number.
+      # A 20 M buffer pool would be faster per query and dead per deploy: the InnoDB
+      # change buffer and the adaptive hash index both want memory that is not in the
+      # pool, and this instance also serves EspoCRM, so the pool is the only reserve.
+      - --innodb-buffer-pool-size=128M
+      - --innodb-buffer-pool-instances=1        # 128M / 4 would leave 32M instances and a split LRU
+      # NO PAGE COMPRESSION HERE, and this is the line that will get "fixed" by
+      # someone reading the blueprint's "ZSTD pages" wording. Three facts, in order:
+      #   1. There is no `--innodb-page-compression` variable in MariaDB. The
+      #      server-level knob is `innodb_compression_algorithm`, and an option the
+      #      server does not know is not ignored — mysqld refuses to start.
+      #   2. MariaDB's algorithm list is none|zlib|lz4|lzo|lzma|bzip2|snappy. There
+      #      is no zstd in it on any build. The best ratio available here is lzma,
+      #      the best CPU trade is lz4, and whether either exists on this image is
+      #      `SHOW GLOBAL STATUS LIKE 'Innodb_have_%'`, not a guess.
+      #   3. Page compression only applies to ROW_FORMAT=COMPACT/DYNAMIC, and every
+      #      table in db/ is ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8 per CONTRACT §6
+      #      — zlib, both copies of each page in the buffer pool, no instant ADD
+      #      COLUMN. So setting `innodb_compression_algorithm` today changes
+      #      nothing, and setting it while some future table is DYNAMIC changes
+      #      those tables only.
+      # The escape hatch is a DDL decision, not a compose flag, and it is written
+      # down where the pages live: see the FULLTEXT/compression notes at the top of
+      # db/tenant/001-tenant.sql and infra/04-mariadb-host-prep.md for the
+      # measurement that has to come first. For TEXT-heavy columns specifically,
+      # MariaDB's per-column `COMPRESS=` attribute (zlib, or an installed
+      # compression plugin) buys most of what zstd was wanted for without touching
+      # page layout, row format, or the DDL the other three builders coded against.
+      - --innodb-log-file-size=32M              # redo is disk, not the 260 MB, but a big redo is a long
+                                                # crash-recovery on a box that cannot afford the stall.
+                                                # 32M x the default 3 files ~= 96M of redo; MySQL 8's
+                                                # innodb_redo_log_capacity is NOT a MariaDB variable and
+                                                # naming it here would stop the DB from starting.
+      - --performance-schema=OFF                # tens of MB of preallocated row/memory tables for
+                                                # instrumentation nobody reads at 3 a.m. on this box.
+                                                # Query analysis is glassbox/slow-log work, not P_S.
+      - --skip-name-resolve                     # no DNS on the reverse path: with no route out of
+                                                # kalki-internal every connect would burn the full
+                                                # resolver timeout before auth even starts
+      - --max-connections=40                    # api 10 · worker 8 · EspoCRM 8 · provisioning bursts 6
+                                                # · ~8 for a human via docker exec = 40, deliberately
+                                                # far below the 151 default. One tenant's bulk import
+                                                # must exhaust ITS pool and get an error, never eat the
+                                                # connections every other tenant is waiting on. Each
+                                                # connection is also 2-4 MB of thread buffers: 151 of
+                                                # them cannot fit in 260 MB and that is the real ceiling.
+      - --innodb-file-per-table=ON              # per-tenant schemas are droppable without a full-table
+                                                # rebuild or a 2 GB ibdata1 that never shrinks — a drop
+                                                # must return disk to a filesystem at 83%
+      - --tmp-table-size=8M
+      - --max-heap-table-size=8M                # a GROUP BY on osint_entities falling to disk is slow;
+                                                # letting it allocate 256M is an OOM kill of the DB
+      - --key-buffer-size=8M
+      - --innodb-sort-buffer-size=2M
+      - --transaction-isolation=READ-COMMITTED   # the tenant predicates are explicit; RR's gap locks
+                                                 # turn concurrent collector upserts into deadlocks
+      - --innodb-flush-log-at-trx-commit=1       # a tap is a money-and-reputation write. THIS is the
+                                                 # line that makes "nothing sends without a tap" survive
+                                                 # a power loss; flush_method stays fsync (O_DIRECT
+                                                 # would trade the buffer pool for a page-cache we need)
+      - --slow-query-log-file=/var/lib/mysql/slow.log
+      - --long-query-time=2
+      - --connect-timeout=10
+      - --wait-timeout=600                       # an idle pool conn must not squat for 8 hours
+                                                 # against a 40-connection ceiling
+      - --interactive-timeout=600
+      - --open-files-limit=4096
+      # binlog stays off (MariaDB default; `--skip-log-bin` is a MySQL flag and an unknown
+      # option here aborts startup). There is no replica to feed, and on a filesystem at
+      # 83% a binlog is deleted data waiting to become an outage. Point-in-time recovery
+      # here is backup.sh's WAL-less nightly + the outbox table, not the binary log.
+      - --character-set-server=utf8mb4
+      # Must match db/*.sql character for character: a mismatch between the control schema
+      # and a tenant schema makes every cross-schema JOIN on org8 fail on collation and
+      # answer with an empty set, which reads as "no leads" instead of "misconfigured".
+      # If db/ pins a different collation, db/ wins and this line changes.
+      - --collation-server=utf8mb4_uca1400_ai_ci
+    environment:
+      # MARIADB_AUTO_UPGRADE is NOT set: a major upgrade must be an owner decision that
+      # ran a restore test first, never a side effect of a container restart at 03:00.
+      MARIADB_DATABASE: kalki_control
+      MARIADB_USER: kalki_api
+      MARIADB_PASSWORD: ${KALKI_DB_API_PASSWORD:?required}
+      MARIADB_ROOT_PASSWORD: ${KALKI_DB_ROOT_PASSWORD:?required}
+    healthcheck:
+      # No credential in this line on purpose. Anything in a healthcheck's test array is
+      # readable via `docker inspect` and gets echoed into the json-file logs we are
+      # rationing. root@localhost answers over the socket via unix_socket auth. If your
+      # image has that disabled, this goes permanently unhealthy — fix the auth plugin,
+      # do not paste the root password into the test line to make the red go away.
+      test: ["CMD-SHELL", "mariadb-admin --protocol=socket ping --silent || mariadb-admin -h 127.0.0.1 ping --silent"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+      start_period: 60s   # first-boot page compression + system tables on a throttled core
+    stop_grace_period: 120s   # SIGKILL mid-flush on a disk at 83% means crash recovery
+                              # that may not fit; give it time to write the checkpoint
+    logging: *kalki-logging
+
+  # ── locks + queues + LRU (CONTRACT §7, 96m / 0.5) ─────────────────────────
+  redis:
+    image: ${KALKI_REDIS_IMAGE:-redis:7-alpine}
+    container_name: kalki-redis
+    restart: unless-stopped
+    mem_limit: 96m
+    mem_swappiness: 0
+    cpus: 0.5
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # gosu in the entrypoint needs SETUID+SETGID to drop to uid redis; CHOWN is first-boot
+    # volume repair only. no-new-privileges makes that a drop, not an escalation path.
+    cap_add: [SETUID, SETGID, CHOWN]
+    networks: [kalki-internal]
+    volumes:
+      - kalki-redis:/data
+    command:
+      # 72 MB of the 96 MB limit. The 24 MB headroom is not slack: RDB COW and client
+      # output buffers are charged to the same cgroup, and a redis OOM-killed while
+      # writing a snapshot is the worst possible ordering.
+      - redis-server
+      - --maxmemory
+      - "72mb"
+      # volatile-lru, not noeviction: noeviction turns a full cache into an ENOEXEC on
+      # every ENQUEUE (the whole ingestion pipeline halts for a cache). Not all keys
+      # carry a TTL, so the evictable set is strictly the cache. volatile-lru cannot
+      # touch a no-TTL key — that is why the worker heartbeat has no TTL.
+      - --maxmemory-policy
+      - volatile-lru
+      # A lock lost to eviction must degrade to "no concurrency" and NEVER to "two
+      # browsers in one account". The contract for every lock: SET NX with a TTL, value
+      # = a random fencing token, release via Lua compare-and-delete, and the browser
+      # profile is additionally held by a MariaDB browser_sessions row with a lease.
+      # Eviction can only ever make the next acquire fail, and the release can never
+      # free someone else's lock. If a lock is ever written without a token, this line
+      # is a silent double-session generator.
+      - --save
+      - ""
+      # RDB OFF, and AOF everysec is the OTHER option — argued and rejected: the data
+      # here is locks (self-expiring), queue jobs (already rows in MariaDB) and cache
+      # (rebuildable). AOF would put ~5 MB/30 s of writes on a filesystem at 83% plus an
+      # fsync path on the two cores lead-engine is fighting for, to durable exactly the
+      # keys we most want to be able to lose. Redis persistence is OFF, so a restart
+      # wipes the queue: verify-queue must prove enqueue is idempotent off the MariaDB
+      # job row, not off the stream.
+      - --appendonly
+      - "no"
+      - --proto-max-bulk-len
+      - "8mb"          # an export payload assembled in redis must be capped, not tolerated
+      - --client-output-buffer-limit
+      - "normal 8mb 6mb 60"   # one slow subscriber (the SSE fan-out) must not be able to
+                              # take the whole 72 MB and evict every lock to save itself
+      - --latency-monitor-threshold
+      - "200"
+      - --hz
+      - "20"           # default 100 is CPU the box does not have; 20 still expires in ~50 ms
+      - --maxmemory-samples
+      - "5"
+      - --databases
+      - "2"            # 0 = locks+queue, 1 = LRU cache. The eviction policy is per-INSTANCE,
+                       # not per-DB, so db 1 is the only way to keep a volatile cache eviction
+                       # from ever being adjacent to a lock. Not for FLUSHDB comfort.
+    healthcheck:
+      # `redis-cli ping` must be grepped: redis-cli answers with an error string on a
+      # refused connect and a bare `redis-cli ping` in a healthcheck exits 0 for some
+      # versions when it prints PONG to a closed stdout. Explicit grep, no ambiguity.
+      # No requirepass: the only things that can reach this socket are the containers
+      # Docker placed on kalki-internal. If redis is ever added to kalki-net, or a port
+      # is published for it, this passwordless instance is readable by everything on the
+      # host — that topology is the auth, and the verify gate asserts exactly one network.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
+      start_period: 10s
+    logging: *kalki-logging
+
+  # ── CRM mirror (CONTRACT §7, 450m / 1.0) ──────────────────────────────────
+  espocrm:
+    image: ${KALKI_ESPOCRM_IMAGE:-espocrm/espocrm:8}
+    container_name: kalki-espocrm
+    restart: unless-stopped
+    mem_limit: 450m
+    mem_swappiness: 0
+    cpus: 1.0
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]   # its entrypoint chowns `data/` then drops; nothing else
+    # Both networks: it shares the one mysqld (a second instance is ~260 MB and the
+    # pre-free slack is 630 MB), so it needs the internal leg for the DB and the external
+    # leg for outbound SMTP/webhooks. Consequence to keep honest: being on kalki-internal
+    # means this container CAN route to every tenant schema. The boundary is the grants in
+    # db/provision (kalki_t_* and kalki_t_<slug>.* only), never this network list.
+    # verify-tenant is what proves it; a green `up` proves nothing.
+    networks: [kalki-net, kalki-internal]
+    ports:
+      - "127.0.0.1:8085:8080"   # never /crm/ through Caddy: CONTRACT §5 keeps the CRM
+                                # behind the api's session + role check. Direct exposure
+                                # would be Basic-Auth-grade on a stack where that is not
+                                # the security model.
+    volumes:
+      - kalki-espocrm:/var/www/html/data
+    environment:
+      # EspoCRM gets its OWN db user, least-privilege, scoped to its own schema and
+      # nothing else — never kalki_control, never a tenant schema.
+      # The schema is named `espo`, NOT `kalki_t_crm`: `kalki_t_*` is the tenant namespace
+      # that db/provision globs when it creates and drops orgs, and a non-tenant schema
+      # living inside that prefix gets destroyed by a drop, or silently skipped by an
+      # upgrade, or (best case) makes verify-tenant's "every kalki_t_* has an org row"
+      # assertion permanently false. Names are boundaries here.
+      ESPOCRM_DATABASE_ADDRESS: mariadb
+      ESPOCRM_DATABASE_PORT: "3306"
+      ESPOCRM_DATABASE: espo
+      ESPOCRM_DATABASE_USER: kalki_crm
+      ESPOCRM_DATABASE_PASSWORD: ${KALKI_ESPO_DB_PASSWORD:?required}
+      ESPOCRM_ADMIN_USERNAME: ${KALKI_ESPO_ADMIN_USER:-kalki_owner}
+      ESPOCRM_ADMIN_PASSWORD: ${KALKI_ESPO_ADMIN_PASSWORD:?required}
+      # the api talks to EspoCRM as a service account; that key is minted inside EspoCRM
+      # and mirrored into KALKI_ESPOCRM_API_KEY. Never hand the api EspoCRM's admin password.
+      # Site URL stays the in-network name: an absolute public URL here makes EspoCRM
+      # redirect the operator's browser around the Caddy TLS termination it depends on.
+      ESPOCRM_SITE_URL: http://espocrm:8080
+      # Cron is disabled here: the worker is the single scheduler. Two cron loops against
+      # one CRM is duplicate outreach jobs, and outreach is exactly what daily_counters
+      # exist to bound. If EspoCRM's own job table starts ticking, the counter is the last
+      # thing anyone thinks to check.
+      ESPOCRM_DISABLE_CRON: "true"
+      # SMTP is deliberately absent. EspoCRM must not be able to send: sends go through
+      # the tap surface (CONTRACT §8.1). If a UI ever offers an "email" action here, the
+      # answer is a 403 in the api, not an SMTP block in EspoCRM.
+      # PHP's own limit is the one that OOMs this container, and its env name varies by
+      # image build — pin it in the image (api's sibling build owned by api/) and keep the
+      # number here. 384M of the 450m ceiling: the pool master and nginx must live in the
+      # other 66 MB. If php-fpm is configured for more than ~10 children against 384M,
+      # this container WILL be OOM-killed mid campaign-sync. Lower pm.max_children in the
+      # image; do not raise the 450m ceiling — that number is CONTRACT §7 and the slack
+      # it lives inside is 630 MB.
+      PHP_MEMORY_LIMIT: 384M
+      PHP_WORKER_MEMORY_LIMIT: 384M
+    healthcheck:
+      # A TCP accept probe, not an app probe. EspoCRM's useful endpoints need a key
+      # (readable via docker inspect) and the old unauthenticated health file is gone
+      # upstream. So this proves the pool accepts connections and NOTHING more: do not
+      # hang a depends_on off it for correctness, and do not read a green here as
+      # "the CRM works" — that claim belongs to scripts/verify-espocrm.mjs.
+      test: ["CMD-SHELL", "php -r '$c=@fsockopen(\"127.0.0.1\",8080,$e,$s,3);exit($c?0:1);'"]
+      interval: 45s      # longest interval in the stack: php-fpm is the heaviest process
+                         # here and every probe is a fork on a 29.3%-stalled box
+      timeout: 8s
+      retries: 3
+      start_period: 90s  # install/upgrade writes the schema on first boot
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    logging: *kalki-logging
+
+  # ── self-hosted search (CONTRACT §7, 96m / 0.5) ───────────────────────────
+  searxng:
+    image: ${KALKI_SEARXNG_IMAGE:-searxng/searxng:2025.1}
+    container_name: kalki-searxng
+    restart: unless-stopped
+    mem_limit: 96m
+    mem_swappiness: 0
+    cpus: 0.5
+    pids_limit: 96
+    # NOT read_only: the image renders settings.yml and builds its static/UI tree into its
+    # own prefix at boot, so a read-only rootfs turns the next image bump into a crash with
+    # no useful message. Its containment is elsewhere: 96 MB ceiling, one config bind
+    # mounted :ro, no host paths, no docker.sock, no route to kalki-internal.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]   # same setuid-drop pattern as redis
+    networks: [kalki-net]
+    ports:
+      - "127.0.0.1:8081:8080"   # api reaches it via docker DNS; the host mapping exists so
+                                 # you can curl it during an incident without a browser
+    volumes:
+      # settings.yml contents belong to scripts/deploy.sh, not this file. It must carry
+      # `server.limiter: false` and a secret_filter block, and must NOT list any engine
+      # that needs a key the api holds — a search page that proxies a credentialed call
+      # is how a key ends up in someone else's HTML.
+      - ${KALKI_SEARXNG_CONFIG_DIR:-/opt/kalki/searxng}:/etc/searxng:ro
+    environment:
+      # its own signing key, not a KALKI one: a leaked SearXNG cap should invalidate a
+      # search page, never a session.
+      SEARXNG_SECRET: ${KALKI_SEARXNG_SECRET:?required}
+      SEARXNG_BASE_URL: http://searxng:8080
+      SEARXNG_PORT: "8080"
+      # The authoritative limiter switch is settings.yml; this env is the convenience
+      # override newer images honour and older ones ignore. Do not trust the red/green of
+      # this file for it — verify-search asserts the rendered config, because a limiter
+      # that is ON here wants a valkey of its own (a 12th container with no room in the
+      # 630 MB) and would otherwise put ban counters in the shared redis, where
+      # volatile-lru can evict one and silently un-ban a client mid-import.
+      SEARXNG_LIMITER: "false"
+    healthcheck:
+      # /healthz answers "ok" with no session. python3 is in the image; curl is not
+      # guaranteed, and a healthcheck that depends on a package the next image bump
+      # drops turns a healthy service into a restart loop.
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=4)\""]
+      interval: 60s
+      timeout: 6s
+      retries: 3
+      start_period: 45s
+    logging: *kalki-logging
+
+  # ── LLM lane (CONTRACT §7, 80m / 0.5) ────────────────────────────────────
+  freellmapi:
+    image: ${KALKI_FREELLMAPI_IMAGE:?required}   # pinned by the owner, not guessed here:
+                                                 # a wrong upstream path is a pull failure at 03:00
+    container_name: kalki-freellmapi
+    restart: unless-stopped
+    mem_limit: 80m
+    mem_swappiness: 0
+    cpus: 0.5
+    pids_limit: 64
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777   # its sqlite cache; charged to the 80m above
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    networks: [kalki-net]
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      FREE_LLM_API_KEY: ${KALKI_FREELLMAPI_KEY:?required}
+      HOST: 0.0.0.0
+      PORT: "3001"
+      # THIS IS THE LINE THAT MAKES THE 80 MB HONEST. On the upstream's own config this
+      # lane would proxy through the siddhi OmniRoute instance; OmniRoute is leaving for
+      # Node B, so after that move it is either pointed at Node B or it is OFF. Left
+      # ON and pointed at a dead host, every enrich call hangs to timeout, the api pool
+      # fills with parked requests, and the gateway OOMs at 480 MB — an outage in a
+      # service that was never even called.
+      MIDDLEMAN_ENABLED: ${KALKI_FREELLMAPI_MIDDLEMAN_ENABLED:-off}
+      MIDDLEMAN_HOST: ${KALKI_FREELLMAPI_MIDDLEMAN_HOST:-}
+      MIDDLEMAN_API_KEY: ${KALKI_FREELLMAPI_MIDDLEMAN_KEY:-}
+    healthcheck:
+      # /ping is the unauthenticated liveness route. It proves the listener is up, NOT
+      # that any upstream model answers — that distinction is what makes an enrich
+      # failure debuggable, and it is verify-llm.mjs's job to test the real lane.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ping >/dev/null 2>&1"]
+      interval: 45s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
+    logging: *kalki-logging
+
+  # ── wake-on-demand for the two scale-to-zero UIs ──────────────────────────
+  sablier:
+    image: ${KALKI_SABLIER_IMAGE:-ghcr.io/oxine/sablier:latest}
+    container_name: kalki-sablier
+    restart: unless-stopped
+    mem_limit: 48m
+    mem_swappiness: 0
+    cpus: 0.25
+    pids_limit: 32
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # NO cap_add at all. Sablier needs no capabilities: its power comes from the socket,
+    # and adding caps here buys nothing while hiding what this container actually is.
+    networks: [kalki-net]
+    ports:
+      - "127.0.0.1:10000:10000"   # the wake/auth endpoint; Caddy reaches it via DNS
+    volumes:
+      # If this path does not exist on the host, Docker creates a DIRECTORY here and
+      # sablier dies with a parse error that reads like bad YAML. deploy.sh must assert the
+      # file exists before `up`, the same way it must assert the geodata file exists.
+      - ${KALKI_SABLIER_CONFIG:-/opt/kalki/sablier/config.yaml}:/etc/sablier/config.yaml:ro
+      # The unavoidable one, and say it plainly: a docker.sock mount is root-equivalent
+      # on the host, and it is the single container in this stack where cap_drop:[ALL]
+      # protects nothing. Its blast radius is what makes that survivable: no host path
+      # mounts, no docker group, no route to mariadb/redis (kalki-net only), and its
+      # allowlist of wakeable groups is its config file, not the socket's power. If this
+      # container is ever compromised, the attacker can start and stop containers on
+      # lead-engine's box — so its logs stay local and it gets no inbound port.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - --config=/etc/sablier/config.yaml
+      - --server-port=10000
+      - --docker-socket-address=/var/run/docker.sock
+      - --group-wait-timeout=120s      # a cold chromium + noVNC boot is slower than a human
+                                       # gives it credit for; 120 s beats an instant 502
+      - --server-cookie-name=kalki_wake
+      - --idle-cookie-expansion=2m     # one click extends the lease; without this the box
+                                       # can cycle a 700 MB wake every few minutes and burn
+                                       # the slack the whole design depends on
+    healthcheck:
+      # /health returns {"status":"OK"} and also reports whether the socket is readable,
+      # which is the one sablier failure mode the compose healthcheck can actually see.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:10000/health >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging: *kalki-logging
+
+  # ── scale-to-zero: NEVER in the resident 1,834 MB ─────────────────────────
+  # `profiles: [wake]` is the mechanism: `docker compose up -d` does not start these two.
+  # Remove the profile and the boot arithmetic gains 1.4 GB, which on this box is not a
+  # slow boot, it is lead-engine getting OOM-killed at 03:04 with a backup nobody tested.
+  # `docker compose up -d --scale presenton=0` is NOT the mechanism and never will be.
+  presenton:
+    image: ${KALKI_PRESENTON_IMAGE:?required}
+    container_name: kalki-presenton
+    profiles: [wake]
+    restart: unless-stopped
+    init: true
+    mem_limit: 700m
+    mem_swappiness: 0
+    cpus: 1.0
+    # 700 MB, and it is a CEILING we do not claim to have measured. Presenton drives a
+    # headless chromium for slide rendering; if the real RSS is above this, the cgroup
+    # kills the export mid-render. That is the correct failure (a failed deck, a
+    # status='failed' job row) and the wrong failure is a box-wide stall. Do NOT raise
+    # this number to make the red go away — that number is not in the 630 MB.
+    pids_limit: 256   # chromium forks 3-5 processes per tab; a low pids limit here
+                      # produces an opaque EAGAIN, so this is a real budget, not slack
+    # NO read_only here: chromium unpacks a profile dir and a DevTools socket into its own
+    # writable paths, and a read-only rootfs turns that into a renderer crash with a
+    # message about GPU. Containment is instead: no host mounts, no socket, no internal
+    # network, and shm_size below.
+    shm_size: 192m
+    # Default /dev/shm in Docker is 64 MB and chromium dies with SIGBUS at that size.
+    # tmpfs is memory-backed and charged to the SAME cgroup, so presenton's real heap
+    # budget is 700 - (live shm). Say that out loud before anyone raises shm_size.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # No CAP_SYS_ADMIN / no user-namespace grant: chromium's sandbox wants exactly the
+    # kernel privileges we will not hand out on a box shared with the revenue engine. So
+    # it runs --no-sandbox. What makes that acceptable is the surrounding line, and if any
+    # part of it erodes this stops being acceptable: nothing mounted from the host, no
+    # docker.sock, no write to any kalki volume, no path to mariadb/redis, and it is
+    # reachable only through Caddy's forward_auth to sablier.
+    networks: [kalki-net]
+    ports:
+      - "127.0.0.1:8090:80"   # sablier reaches it via DNS; the host mapping is for a tunnel
+    volumes:
+      - kalki-presenton:/app/data
+    environment:
+      DOMAIN: ${KALKI_PUBLIC_ORIGIN:?required}
+      # Its model lane is the internal freellmapi, never a provider key it holds itself:
+      # one place to look when a deck export needs a model and one place to revoke.
+      OPENAI_API_BASE_URL: ${KALKI_FREELLMAPI_BASE_URL:-http://freellmapi:3001}
+      OPENAI_API_KEY: ${KALKI_FREELLMAPI_KEY:?required}
+      # presenton gets NO KALKI_MASTER_KEY and NO tenant DSN template. It renders decks.
+      # It must not be able to read, decrypt, or send anything belonging to a tenant.
+    healthcheck:
+      # A woken container that never goes healthy must not sit at 700 MB forever. This
+      # interval + retries is the ceiling on how long a failed wake can hold memory:
+      # ~54 s, after which sablier's group timeout takes it back to zero.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80 >/dev/null 2>&1"]
+      interval: 18s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    labels:
+      # These labels ARE the sablier contract. The group/instance strings must match the
+      # backend map in /opt/kalki/sablier/config.yaml character for character; a typo in
+      # one of them shows up as a 502 that looks like sablier being down.
+      sablier.enable: "true"
+      sablier.group: presenton
+      sablier.instance: default
+    logging: *kalki-logging
+
+  # ── scale-to-zero: the human-in-the-loop login browser ────────────────────
+  novnc-login:
+    image: ${KALKI_NOVNC_IMAGE:?required}
+    container_name: kalki-novnc-login
+    profiles: [wake]
+    restart: unless-stopped
+    init: true
+    mem_limit: 700m
+    mem_swappiness: 0
+    cpus: 1.0
+    pids_limit: 256
+    shm_size: 256m   # a real chromium on a real X display needs it; charged to the 700m
+    # writable rootfs for the same chromium reason; containment is the network list below.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]   # websockify/xvfb drop privileges once; nothing else
+    # kalki-net ONLY, never kalki-internal. A container holding a live logged-in session
+    # for a real platform account must not be able to route to the database or the lock
+    # store. If a "fix" ever puts this on the internal network, the tenant boundary loses
+    # its last structural defence.
+    networks: [kalki-net]
+    ports:
+      - "127.0.0.1:6080:6080"
+      # The operator reaches this by an SSH local-forward ONLY (ssh -L 6080:127.0.0.1:6080
+      # aic-vps), never by a URL. It carries a live authenticated browser profile for a
+      # real account; Caddy's /vnc route exists as the authenticated wake path and must
+      # 403 for anyone who is not in an active founder session.
+    volumes:
+      # The profile dir is the crown jewel: it is where a logged-in session lives.
+      # Owner-only perms on the host path, never a named volume another container could
+      # mount, and scripts/deploy.sh must not log this path.
+      - ${KALKI_LOGIN_PROFILE_DIR:-/opt/kalki/novnc-profile}:/config
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      # Its own password, minted per session by POST /api/v1/sessions/novnc-start and
+      # rotated on every wake. Never reused, never a value a human types into a chat —
+      # it unlocks a live authenticated browser.
+      VNC_PASSWORD: ${KALKI_NOVNC_PASSWORD:?required}
+      WEB_PASSWORD: ${KALKI_NOVNC_WEB_PASSWORD:?required}
+      SECURITY_PASSWORD: "true"
+      NEUTRAL_NAME_ONLY: "true"   # see CONTRACT §8.3: what this container is called in
+                                  # logs, screenshots and error strings is a lane name,
+                                  # never a platform name
+    healthcheck:
+      # websockify answers on 6080 before X exists; the useful assertion is that X is up,
+      # which is why this probes through to the display rather than the port.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:6080/vnc.html >/dev/null 2>&1"]
+      interval: 18s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+    labels:
+      sablier.enable: "true"
+      sablier.group: novnc-login
+      sablier.instance: default
+    logging: *kalki-logging
+
+networks:
+  # one shared app network: caddy, api, worker, espocrm, searxng, freellmapi, sablier
+  # and the two wakeables. Not segmented per service — with 2 cores the debug cost of
+  # segmentation is real, and the isolation that matters is the two data services below.
+  #
+  # NO enable_icc:false anywhere in this file. It looks like hardening and it is a
+  # outage: it drops container-to-container traffic on that bridge, which is the path
+  # caddy->api, api->mariadb and worker->redis all use. Reachability here comes from
+  # which networks a service joins, not from an icc flag.
+  #
+  # Subnets are pinned so KALKI_TRUSTED_PROXY_CIDRS can be an exact string instead of a
+  # guess. CHECK FOR COLLISIONS FIRST with `docker network inspect $(docker network ls -q)`
+  # — this box already runs the siddhi and lead-engine bridges, and a kalki subnet that
+  # overlaps one of theirs is silent cross-stack routing that gets blamed on the app.
+  kalki-net:
+    driver: bridge
+    name: kalki-net
+    driver_opts:
+      com.docker.network.bridge.name: kalki-br0
+    ipam:
+      config:
+        - subnet: 172.28.0.0/20
+    # Caddy resolves kalki-api:8000 through Docker's 127.0.0.11 on every new dial, and a
+    # dead keep-alive just errors and re-dials, so the siddhi stack's
+    # `resolver 127.0.0.11 valid=5s` disease (recreated container -> 502 forever) does not
+    # transfer here. Do not "help" by pinning an IP in the Caddyfile.
+
+  # mariadb and redis live ONLY here. internal:true gives them no gateway, no route to
+  # the internet, and (the part that matters) no route from anything that talks to an
+  # untrusted third party. A collector that gets a hostile response can exfiltrate
+  # through the outbound leg it has; it cannot read a database it cannot route to.
+  kalki-internal:
+    driver: bridge
+    name: kalki-internal
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.16.0/20
+    # Deliberately empty of anything that renders remote HTML or holds a logged-in
+    # profile. EspoCRM joins it anyway because it needs the shared mysqld — see the
+    # honesty note on its networks list about where its tenant boundary actually lives.
+
+volumes:
+  # Named volumes, not host binds, for the data services: a stray `rm -rf` on a path in
+  # /opt/kalki (83% full, someone is cleaning up) destroys a database; a driver-managed
+  # volume survives it. kalki-mariadb gets a restore-tested backup from scripts/.
+  kalki-mariadb:
+    name: kalki-mariadb
+  kalki-redis:
+    name: kalki-redis
+    # exists only so a restart does not re-cold-start every cache key at once. With
+    # --save "" nothing is ever written here. Keep the volume; do not turn persistence on
+    # to make the volume "useful" — that is the fsync cost the whole redis section rejects.
+  kalki-duck:
+    name: kalki-duck
+    # one file per org under duck/. It is an analytics CACHE built from MariaDB, so it is
+    # rebuildable; do not treat it as a backup target, and do not let it become the source
+    # of truth for a PIN map that the console renders as fact.
+  kalki-collector-cache:
+    name: kalki-collector-cache
+    # subpath `collectors`. Ephemeral by design. `docker volume rm` here is a supported
+    # operation; if it is not, someone made a collector depend on its own cache surviving.
+  kalki-caddy-data:
+    name: kalki-caddy-data   # ACME certs (TLS-ALPN-01, HTTP-01 fallback — no DNS provider): ~2 MB,
+                             # and losing them means a re-issue per boot against a weekly
+                             # duplicate-cert budget
+  kalki-caddy-config:
+    name: kalki-caddy-config
+  kalki-espocrm:
+    name: kalki-espocrm      # its own data/config/upload tree — NOT kalki-mariadb: its DB
+                             # lives in the shared mysqld, so a kalki-mariadb backup does
+                             # not cover EspoCRM's uploads. Two different backup owners.
+  kalki-presenton:
+    name: kalki-presenton    # survives a scale-to-zero cycle; deleting it costs a re-auth

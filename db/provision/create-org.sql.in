@@ -1,0 +1,118 @@
+-- =====================================================================
+-- KALKI OS · db/provision/create-org.sql.in · MariaDB 11 only
+-- =====================================================================
+-- Step 1 of provisioning one tenant. api/app/services/provisioner.py
+-- renders this file and grants.sql.in, in that order, on a privileged
+-- identity (KALKI_PROVISION_USER) that the request-path pool never is.
+--
+-- THE PLACEHOLDER CONTRACT IS STRICTER THAN IT LOOKS
+-- render() substitutes every double-brace UPPER_SNAKE token first, then strips
+-- `--` comments, then splits on line-ending semicolons, and it RAISES if a
+-- token in the file is not one it was given or if a value it was given does not
+-- appear in the file at all. So every token below must be present, and
+-- "present" includes "present inside a comment" — substitution happens
+-- before the strip, and the executed statement never sees it.
+-- That is also why no prose in any of these three files may *name* a token in
+-- double-brace form unless it means to consume it: writing an example
+-- placeholder into a comment is enough to make provisioning refuse to run.
+--
+-- That is not a loophole used to satisfy a validator, it is the correct
+-- destination for two of these values:
+--   * {{ORG_NAME}} must NEVER be interpolated into executable text.
+--     provisioner.py validates it as ^[A-Za-z0-9 .&'-]{2,120}$, which admits
+--     the apostrophe. "O'Brian Marketing" is a legal organisation name and a
+--     syntax error in the middle of a DDL statement; "x' -- " is a legal name
+--     and the end of this file's authority. The name lives in
+--     {{CONTROL_SCHEMA}}.orgs, written by the API with a bound parameter, and
+--     it has no work to do here.
+--   * {{SCHEMA}} must not be interpolated into a GRANT ... ON position, which
+--     is grants.sql.in's job and is why that file spells the pattern from
+--     {{ORG8}} with escaped underscores instead. Here the schema name is used
+--     as a literal identifier, where `_` is not a wildcard and the value is
+--     safe.
+--
+-- IDEMPOTENT BY CONTRACT. "ensure is replayable" is the provisioner's own
+-- docstring and the reason for IF NOT EXISTS / plain ALTER everywhere: a
+-- failed run halfway through must be retryable without a human deciding which
+-- of these three objects already exist. Re-running this file changes nothing
+-- except the tenant password, which is what you want when
+-- KALKI_TENANT_DB_SECRET has been rotated.
+--
+-- VALUES ARE DERIVED, NOT TYPED. Every interpolated string here is produced
+-- by api/app/core/db.py from a UUID: derive_org8() -> 8 chars from a fixed
+-- base32 alphabet, tenant_schema() -> "kalki_t_" + org8, tenant_user() ->
+-- "kt_" + org8, tenant_password() -> HMAC-SHA256(KALKI_TENANT_DB_SECRET,
+-- "kt|v1|" + org8) truncated to 40 hex chars. None of them can contain a
+-- quote, a backslash or a space. db.py says schema and user names cannot be
+-- bound as parameters and that is true — which is exactly why the inputs are
+-- derived rather than supplied.
+--
+-- org={{ORG_ID}}  org8={{ORG8}}  name={{ORG_NAME}}  plan={{PLAN_ID}}
+-- control schema={{CONTROL_SCHEMA}}  tenant schema={{SCHEMA}}
+-- =====================================================================
+
+-- The tenant's own database account, created before its schema so there is
+-- never a window where a schema exists with no owner and someone's `GRANT`
+-- creates the user implicitly with an empty password. MariaDB does not do
+-- that any more, but the ordering also means grants.sql.in can assume the
+-- account exists and make its failure modes mean something.
+--
+-- '@%' rather than '@localhost': the api and the workers are separate
+-- containers on a docker network, so the host is never stable. The account is
+-- therefore restricted by privilege (grants.sql.in) and by connection
+-- ceiling (below), not by network location — which is the right shape anyway,
+-- because compose publishes MariaDB on 127.0.0.1 only and a container-side
+-- host match would break the moment someone moves a service to its own pod.
+CREATE USER IF NOT EXISTS '{{TUSER}}'@'%' IDENTIFIED BY '{{TPASSWORD}}';
+
+-- Two statements rather than CREATE USER ... WITH MAX_USER_CONNECTIONS n
+-- because IF NOT EXISTS makes the first one a no-op on every replay, and the
+-- limits and the password have to converge on replay or a rotated
+-- KALKI_TENANT_DB_SECRET leaves a live account holding the old credential.
+--
+-- Why the password is re-asserted here: it is derived, so re-running this
+-- file is the supported way to repair drift after a secret rotation. It is
+-- also the reason compose/.env.example marks KALKI_TENANT_DB_SECRET as
+-- never-echo: a rendered statement carries the plaintext, so MySQL's
+-- general_log and any `SET GENERAL_LOG=1` debugging on this box will write
+-- every tenant's credential to disk. general_log stays OFF; infra/04 measures
+-- the buffer pool without it.
+ALTER USER '{{TUSER}}'@'%' IDENTIFIED BY '{{TPASSWORD}}';
+
+-- The connection ceiling is not a performance knob, it is the memory guard on
+-- a 260 MB server, and it belongs on the ACCOUNT rather than only in the
+-- tenant pool config because the account outlives any one process. The api's
+-- pool max is KALKI_TENANT_POOL_MAX per worker, and a gateway with more than
+-- one process, a worker, and an interactive session can hold that account
+-- open from four places at once. MariaDB reserves per-connection buffers
+-- (sort/join/read/thread stack) at connect time, so the failure mode of an
+-- unbounded tenant is not a queue, it is the box.
+--
+-- 12 is not a round number, it is config.py's KALKI_TENANT_POOL_MAX default of
+-- 8 plus four: one gateway process holding its full pool, one worker on the same
+-- account, and a support session that arrives while both are busy. The number
+-- has to stay above the pool or the pool's own last connection is refused by
+-- the account rather than queued by the server, which presents as
+-- "ER_CON_COUNT_ERROR inside a healthy application". If
+-- KALKI_TENANT_POOL_MAX is ever raised past 8, raise this in the same commit
+-- and re-check max_connections for the whole fleet — the point of the ceiling
+-- is that one tenant's leaked pool cannot make another tenant's query fail, and
+-- that only holds while the sum of the ceilings fits under the server's.
+ALTER USER '{{TUSER}}'@'%' WITH MAX_USER_CONNECTIONS 12;
+
+-- The tenant's schema. The name is the one db.py computes; if it ever arrives
+-- here differently, provisioning is wrong, not this file.
+--
+-- CHARACTER SET utf8mb4 / COLLATE utf8mb4_uca1400_ai_ci at schema level means
+-- a table created later without an explicit charset still gets the same
+-- collation family as the control plane, so a JOIN between a hand-made table
+-- and a template-made one cannot blow out into a collation mismatch mid
+-- campaign. The per-table statements in 001-tenant.sql repeat both explicitly
+-- for the same reason 001-control.sql does: this file is not always applied by
+-- something that read this comment.
+--
+-- No `DEFAULT ENCRYPTION` and no tablespace of its own: InnoDB page
+-- encryption is a filesystem-level concern on this box and is addressed in
+-- infra/03-sysctl.sh, not here.
+CREATE DATABASE IF NOT EXISTS `{{SCHEMA}}`
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci;

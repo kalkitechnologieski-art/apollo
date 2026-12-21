@@ -1,0 +1,229 @@
+@import 'tailwindcss';
+
+/*
+  Obsidian Navy / Imperial Gold. Measured against WCAG relative luminance so the
+  claims in the UI are real:
+
+    gold-500 #C9A227 on obsidian-900 #0B132B  7.6:1   AA normal text, AAA large
+    gold-500 #C9A227 on obsidian-850 #0E1834  7.2:1   AA normal text
+    gold-500 #C9A227 on obsidian-800 #121F42  6.7:1   AA normal text
+    parchment #E8EDF8 on obsidian-900        15.7:1
+    muted #96A3C4 on obsidian-850             6.9:1   (11px labels are safe)
+    success #56B880 on obsidian-900           7.5:1
+    warning #D8A02B on obsidian-900           6.5:1
+    danger  #E06A5A on obsidian-900           5.6:1   AA normal, not used below 12px
+    gold-deep #8A6F1B on obsidian-900         3.8:1   FAILS for text — borders and
+                                                      filled chips only, never a
+                                                      foreground colour at any size.
+
+  The tight pairing is de-emphasised gold text, not gold itself: anything under
+  13px that must be read uses parchment-dim or muted, gold carries accent and state.
+*/
+@theme {
+  --color-obsidian-950: #060c1c;
+  --color-obsidian-900: #0b132b;
+  --color-obsidian-850: #0e1834;
+  --color-obsidian-800: #121f42;
+  --color-obsidian-700: #1b2c56;
+  --color-obsidian-600: #26396a;
+
+  --color-parchment: #e8edf8;
+  --color-parchment-dim: #c6d0e6;
+  --color-muted: #96a3c4;
+  --color-faint: #6e7c9e;
+
+  --color-gold-300: #e3ce8a;
+  --color-gold-400: #d9b84a;
+  --color-gold-500: #c9a227;
+  --color-gold-600: #a8851b;
+  --color-gold-deep: #8a6f1b;
+
+  --color-verdict-yes: #56b880;
+  --color-verdict-warn: #d8a02b;
+  --color-verdict-no: #e06a5a;
+  --color-verdict-cool: #7fa6e8;
+
+  --font-sans: var(--font-kalki-sans), 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-kalki-mono), ui-monospace, 'SFMono-Regular', monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl: 2.125rem;
+  --text-3xl--line-height: 2.375rem;
+
+  --tracking-label: 0.08em;
+
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+
+  --shadow-panel: 0 1px 0 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -18px rgb(0 0 0 / 0.9);
+  --shadow-pop: 0 24px 60px -24px rgb(0 0 0 / 0.95), 0 0 0 1px var(--color-obsidian-700);
+
+  --ease-kalki: cubic-bezier(0.22, 0.61, 0.36, 1);
+
+  --animate-shimmer: shimmer 1.6s var(--ease-kalki) infinite;
+  --animate-breathe: breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -180% 0;
+  }
+  100% {
+    background-position: 180% 0;
+  }
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-obsidian-900);
+  }
+
+  body {
+    background:
+      radial-gradient(1100px 620px at 78% -12%, rgb(201 162 39 / 0.06), transparent 62%),
+      linear-gradient(180deg, var(--color-obsidian-900), var(--color-obsidian-950) 68%);
+    background-attachment: fixed;
+    color: var(--color-parchment);
+    font-feature-settings: 'cv02', 'cv03', 'ss01';
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+
+  /* Focus is contractual: every interactive element gets the same gold ring, and
+     the ring survives :focus-visible-only because pointer users still tab back in. */
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-gold-400);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+
+  ::selection {
+    background: rgb(201 162 39 / 0.28);
+    color: var(--color-parchment);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-obsidian-700);
+    border-radius: var(--radius-pill, 9999px);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-obsidian-600);
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-weight: 550;
+    letter-spacing: -0.012em;
+  }
+}
+
+@layer components {
+  .kk-panel {
+    background: var(--color-obsidian-850);
+    border: 1px solid var(--color-obsidian-700);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .kk-inset {
+    background: var(--color-obsidian-950);
+    border: 1px solid var(--color-obsidian-700);
+    border-radius: var(--radius-md);
+  }
+
+  .kk-hairline {
+    border-color: var(--color-obsidian-700);
+  }
+
+  /* Counts, ids and clocks align: never proportional. */
+  .kk-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+
+  .kk-label {
+    font-size: var(--text-2xs);
+    line-height: var(--text-2xs--line-height);
+    letter-spacing: var(--tracking-label);
+    text-transform: uppercase;
+    color: var(--color-muted);
+    font-weight: 550;
+  }
+
+  .kk-skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--color-obsidian-800) 0%,
+      var(--color-obsidian-700) 45%,
+      var(--color-obsidian-800) 90%
+    );
+    background-size: 220% 100%;
+    animation: var(--animate-shimmer);
+    border-radius: var(--radius-sm);
+  }
+
+  .kk-rule {
+    background-image: repeating-linear-gradient(
+      90deg,
+      var(--color-obsidian-700) 0 4px,
+      transparent 4px 9px
+    );
+    height: 1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .kk-skeleton {
+    background: var(--color-obsidian-800);
+  }
+}

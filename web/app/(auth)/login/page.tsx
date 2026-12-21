@@ -1,0 +1,313 @@
+'use client';
+
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
+import { z } from 'zod';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { ApiError, api, seedCsrfToken, setActiveOrg } from '../../../lib/api';
+import {
+  INITIAL_AUTH_STATE,
+  failureCopy,
+  lockoutSeconds,
+  transition,
+  type AuthEvent,
+  type AuthState,
+} from '../../../lib/auth-state';
+import { Button } from '../../../components/ui/button';
+import { Field, TextInput } from '../../../components/ui/field';
+import { Link } from 'next/link';
+
+const passwordSchema = z.object({
+  email: z.string().min(1, 'Enter the address on your seat.').email('That is not an email address.'),
+  password: z.string().min(1, 'Enter your password.'),
+});
+
+const codeSchema = z.object({ code: z.string().regex(/^\d{6}$/, 'Codes are six digits.') });
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<p className="text-sm text-muted">Loading the sign-in form.</p>}>
+      <LoginFlow />
+    </Suspense>
+  );
+}
+
+function LoginFlow() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const next = params.get('next') ?? '/';
+  const [state, setState] = useState<AuthState>(INITIAL_AUTH_STATE);
+  const [attempts, setAttempts] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [challengeToken, setChallengeToken] = useState('');
+
+  const passwordForm = useForm<z.input<typeof passwordSchema>>({
+    resolver: zodResolver(passwordSchema),
+    defaultValues: { email: '', password: '' },
+  });
+
+  const codeForm = useForm<z.input<typeof codeSchema>>({
+    resolver: zodResolver(codeSchema),
+    defaultValues: { code: '' },
+  });
+
+  const send = (event: AuthEvent) => {
+    const result = transition(state, event, attempts);
+    setState(result.state);
+    setAttempts(result.attempts);
+  };
+
+  const onPassword = async ({ email, password }: z.input<typeof passwordSchema>) => {
+    setBusy(true);
+    setError(null);
+    send({ type: 'submit_password' });
+    try {
+      const response = await api.auth.login({ email, password });
+      const challenge = normalise(response);
+      if (challenge.state === 'authenticated') {
+        await land(challenge.session?.access_token_expiry);
+        return;
+      }
+      setChallengeToken(challenge.challengeToken);
+      send({
+        type: 'password_accepted',
+        needs: challenge.needs,
+        challengeToken: challenge.challengeToken,
+      });
+      seedCsrfToken(challenge.csrfToken ?? null);
+    } catch (err) {
+      const code = err instanceof ApiError ? err.code : 'unknown';
+      setError(failureCopy(code, err instanceof ApiError ? err.retryAfterSeconds : undefined));
+      send({ type: 'password_rejected', code, retryAfterSeconds: err instanceof ApiError ? err.retryAfterSeconds : undefined });
+      passwordForm.setValue('password', '');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCode = async ({ code }: z.input<typeof codeSchema>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await api.auth.totpVerify({ code, challenge_token: challengeToken || undefined });
+      const challenge = normalise(response);
+      if (challenge.state === 'authenticated') {
+        send({ type: 'code_accepted' });
+        await land();
+        return;
+      }
+      send({ type: 'password_accepted', needs: challenge.needs, challengeToken: challenge.challengeToken });
+    } catch (err) {
+      const e = err instanceof ApiError ? err : null;
+      setError(failureCopy(e?.code ?? 'unknown', e?.retryAfterSeconds));
+      send({ type: 'code_rejected', code: e?.code ?? 'unknown', retryAfterSeconds: e?.retryAfterSeconds });
+      codeForm.setValue('code', '');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const land = async (_exp?: string) => {
+    const me = await api.auth.me().catch(() => null);
+    if (me) {
+      seedCsrfToken(me.csrf_token ?? null);
+      setActiveOrg(me.active_org_id);
+    }
+    router.replace(next.startsWith('/') ? next : '/');
+  };
+
+  const locked = state.kind === 'locked';
+
+  return (
+    <div className="space-y-5">
+      <header>
+        <h1 className="text-xl text-parchment">
+          {state.kind === 'awaiting_totp' ? 'Two-step check' : 'Sign in to your workspace'}
+        </h1>
+        <p className="mt-1 text-sm text-muted">
+          {state.kind === 'awaiting_totp'
+            ? 'Enter the six-digit code from your authenticator, or a recovery code.'
+            : 'Seats are issued by KALKI. If nobody has invited you yet, request access instead.'}
+        </p>
+      </header>
+
+      {state.kind === 'awaiting_enrollment' ? (
+        <Notice
+          title="Two-step is required on your seat"
+          body="Finish signing in, then set up an authenticator. We will show you ten recovery codes once — write them down."
+        />
+      ) : null}
+      {state.kind === 'awaiting_email_verify' ? (
+        <Notice
+          title="Confirm your email first"
+          body="We sent a link to the address on your seat."
+          action={
+            <Link
+              href="/verify"
+              className="text-sm text-gold-500 underline underline-offset-2 hover:text-gold-300"
+            >
+              Open the verification screen
+            </Link>
+          }
+        />
+      ) : null}
+
+      {locked ? (
+        <div className="rounded-[var(--radius-md)] border border-verdict-warn/50 bg-verdict-warn/10 p-3.5">
+          <p className="text-sm text-parchment">
+            Too many attempts. {state.reason === 'ip' ? 'This device' : 'This account'} is paused for{' '}
+            <span className="kk-num">{Math.ceil(state.retryAfterSeconds / 60)}</span> minutes.
+          </p>
+          <Button
+            className="mt-3"
+            variant="outline"
+            onClick={() => {
+              setState({ kind: 'anonymous' });
+              setAttempts(0);
+              setError(null);
+            }}
+          >
+            Try a different account
+          </Button>
+        </div>
+      ) : null}
+
+      {!locked && state.kind !== 'awaiting_totp' ? (
+        <form onSubmit={passwordForm.handleSubmit(onPassword)} className="space-y-4" noValidate>
+          <Field label="Work email" required error={passwordForm.formState.errors.email?.message}>
+            {(id) => (
+              <TextInput
+                id={id}
+                type="email"
+                autoComplete="username"
+                inputMode="email"
+                placeholder="you@company.in"
+                invalid={Boolean(passwordForm.formState.errors.email)}
+                {...passwordForm.register('email')}
+              />
+            )}
+          </Field>
+          <Field label="Password" required error={passwordForm.formState.errors.password?.message}>
+            {(id) => (
+              <TextInput
+                id={id}
+                type="password"
+                autoComplete="current-password"
+                invalid={Boolean(passwordForm.formState.errors.password)}
+                {...passwordForm.register('password')}
+              />
+            )}
+          </Field>
+
+          {error ? (
+            <p role="alert" className="text-sm text-verdict-no">
+              {error}
+            </p>
+          ) : null}
+
+          <Button type="submit" variant="primary" size="md" className="w-full" pending={busy}>
+            Sign in
+          </Button>
+
+          <div className="flex items-center justify-between text-sm">
+            <Link href="/reset" className="text-muted hover:text-parchment">
+              Forgot password
+            </Link>
+            <Link href="/request-access" className="text-gold-500 hover:text-gold-300">
+              Request access
+            </Link>
+          </div>
+        </form>
+      ) : null}
+
+      {state.kind === 'awaiting_totp' ? (
+        <form onSubmit={codeForm.handleSubmit(onCode)} className="space-y-4" noValidate>
+          <Field
+            label="Authenticator code"
+            required
+            hint="Six digits, valid for 30 seconds."
+            error={codeForm.formState.errors.code?.message}
+          >
+            {(id) => (
+              <TextInput
+                id={id}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                className="kk-num text-lg tracking-[0.35em]"
+                invalid={Boolean(codeForm.formState.errors.code)}
+                {...codeForm.register('code')}
+              />
+            )}
+          </Field>
+
+          {error ? (
+            <p role="alert" className="text-sm text-verdict-no">
+              {error}
+            </p>
+          ) : null}
+
+          <Button type="submit" variant="primary" size="md" className="w-full" pending={busy}>
+            Verify code
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full"
+            onClick={() => {
+              setError(null);
+              send({ type: 'back_to_start' });
+            }}
+          >
+            Use a different account
+          </Button>
+          {state.attempts >= 2 ? (
+            <p className="text-xs text-muted">
+              Locked after {3 - Math.min(2, state.attempts)} more failed codes for{' '}
+              {Math.ceil(lockoutSeconds(3) / 60)} minutes.
+            </p>
+          ) : null}
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+interface NormalisedChallenge {
+  state: 'totp_required' | 'mfa_enrollment_required' | 'email_verify_required' | 'authenticated';
+  needs: 'totp' | 'enrollment' | 'email' | 'none';
+  challengeToken: string;
+  csrfToken?: string | null;
+  session?: { access_token_expiry?: string } | null;
+}
+
+function normalise(response: unknown): NormalisedChallenge {
+  const value = (response ?? {}) as Record<string, unknown>;
+  const state = (value.state as NormalisedChallenge['state']) ?? 'totp_required';
+  return {
+    state,
+    needs:
+      state === 'authenticated'
+        ? 'none'
+        : state === 'mfa_enrollment_required'
+          ? 'enrollment'
+          : state === 'email_verify_required'
+            ? 'email'
+            : 'totp',
+    challengeToken: String(value.challenge_token ?? value.ticket ?? ''),
+    csrfToken: (value.csrf_token as string | undefined) ?? null,
+    session: value.session as NormalisedChallenge['session'],
+  };
+}
+
+function Notice({ title, body, action }: { title: string; body: string; action?: React.ReactNode }) {
+  return (
+    <div className="rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 p-3.5">
+      <p className="text-sm font-medium text-parchment">{title}</p>
+      <p className="mt-1 text-sm text-muted">{body}</p>
+      {action ? <div className="mt-2">{action}</div> : null}
+    </div>
+  );
+}

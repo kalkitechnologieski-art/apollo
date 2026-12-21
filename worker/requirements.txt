@@ -1,0 +1,59 @@
+# KALKI OS — collection/enrichment worker
+#
+# Two rules govern this file, and they are the reason it is short.
+#
+# 1. NO TORCH. NO TRANSFORMERS. The consumer gate runs a quantised ONNX graph through
+#    onnxruntime only (collectors/gate.py). torch + transformers land ~2.5 GB of wheels
+#    and a multi-hundred-MB RSS floor on a 6 GB box whose lead engine needs the headroom;
+#    the gate is a token classifier and does not need them. Do not "just add transformers"
+#    to make a model load — use the ONNX export.
+# 2. NO BROWSERS. Tier2's logged-in browser work is dispatched to the second node over a
+#    private address (collectors/tier2.py) and Tier1 renders through a headless engine
+#    started inside a memory-bounded scope. This container carries no browser binary, so
+#    the image stays small and the process that could eat the box is not running here.
+#
+# Names appear here because pip has no other vocabulary. Nothing in the runtime code,
+# logs, fixtures or identifiers refers to them; the only place a tool name may appear in
+# the shipped code is the executable allowlist in collectors/memory.py.
+
+# --- queue + throttle ---------------------------------------------------------- #
+arq==0.26.3
+redis==5.2.1
+
+# --- database ------------------------------------------------------------------- #
+# The control and tenant schemas are reached over a plain DBAPI handle. Any MariaDB- or
+# MySQL-protocol driver works; the image pins one so behaviour is reproducible.
+mariadb==1.1.11
+
+# --- tier0 fetchers -------------------------------------------------------------- #
+# Plain HTTP for everything budgeted (stdlib urllib is the fallback transport), plus a
+# TLS-fingerprint client for the endpoints that answer it and not a bot.
+curl_cffi==0.10.0
+# Article/main-text extraction, guarded by an import check (degrades to stdlib).
+trafilatura==2.0.0
+# Community listing endpoints and video metadata; no browser, no login.
+yt-dlp==2025.11.12
+# Read-only session for public broadcast channels, opt-in per org.
+telethon==1.41.0
+
+# --- consumer gate -------------------------------------------------------------- #
+onnxruntime==1.23.2          # CPU only; the CUDA build would pull the whole stack
+numpy==2.2.6                 # required by the runtime, nothing else
+
+# --- archival ------------------------------------------------------------------- #
+duckdb==1.2.2
+boto3==1.39.16               # S3-compatible object store client for the Parquet push
+pyarrow==21.0.0              # parquet metadata checks (magic + codec)
+
+# --- stdlib-adjacent helpers ----------------------------------------------------- #
+python-dotenv==1.1.1         # dev only reads .env; the container gets real env vars
+
+# --- deliberately absent --------------------------------------------------------- #
+# torch / torchvision / transformers and every other deep-learning framework
+#       -> the gate runs a quantised ONNX graph; see rule 1 above
+# browser automation libraries and any browser driver
+#       -> logged-in rendering happens on the second node, reached over the private link
+# rendering-engine python bindings
+#       -> the renderers are invoked as allowlisted executables inside a bounded scope
+# any messaging or social-platform SDK
+#       -> this worker never sends (Tap Law, CONTRACT §8.1)

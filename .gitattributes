@@ -1,0 +1,10 @@
+# Line endings are not cosmetic here: infra/*.sh and db/provision/*.sh run on the Linux host, and a
+# CRLF shebang fails with "bad interpreter" on the box rather than on the laptop that produced it.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary
+*.duckdb binary
+*.parquet binary

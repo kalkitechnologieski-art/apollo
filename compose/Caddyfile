@@ -1,0 +1,283 @@
+# KALKI OS — edge. One listener, :443. Everything else in the stack binds 127.0.0.1
+# (or has no published port at all), so this file is the only place a client can stand.
+#
+# ACME TLS-ALPN-01, not DNS-01 and not HTTP-01. There is no :80 listener and there will not be
+# one: ALPN proves control of the hostname over the same :443 socket the site already serves, so a
+# single public socket is enough to get a certificate. DNS-01 was the old route and it cost an
+# account with a DNS provider that can edit the zone — a token that can edit DNS can issue certs for
+# the whole zone. ALPN costs nothing, needs no third party, and keeps the deploy rule intact.
+# Two things ALPN cannot do, and both are the operator's decision, not a silent fallback:
+#   - wildcards (`*.host`): needs DNS-01. This file serves ONE named host, so it is not needed.
+#   - a CA that refuses ALPN: needs `:80` published and HTTP-01. Add it deliberately if that happens.
+#
+# Env names come from compose/.env via docker-compose.yml's environment block for caddy.
+# A missing one yields an empty site name and a config that REFUSES to load — same house
+# rule as `${VAR:?required}`: fail at parse, not at 03:00 with a half-served origin.
+
+{
+	# Admin API on the container's own loopback only. It is not published to the host and it
+	# is not on any network caddy-shared container can reach: /load on this endpoint is
+	# remote code execution with no auth in front of it. The compose healthcheck hits
+	# 127.0.0.1:2019/health from inside this container, which is the only reason it stays on.
+	admin 127.0.0.1:2019
+
+	# ACME account contact. Expiry notices go here; it is stored with the account at the CA.
+	# An alias, not the owner's personal address, and not a value anyone has to redact.
+	email {$KALKI_TLS_EMAIL}
+
+	# Redirect management off. Caddy's default would open an :80 listener purely to answer
+	# 308s, which is the second public socket, and it would also try HTTP-01 for cert
+	# issuance. This origin is https by construction, not by redirect.
+	auto_https disable_redirects
+
+	log {
+		# Access log to stderr, i.e. into the 10 MB x 3 json-file cap set in
+		# docker-compose.yml. A `output file` here would fail against caddy's read_only
+		# rootfs and, if it didn't, would be a log file nothing rotates on a disk at 83%.
+		output stderr
+		format console
+	}
+
+	servers {
+		read_header_timeout 10s
+		# Zero means no ceiling, and it must be zero here: an SSE stream with heartbeats
+		# 15 s apart and a multi-minute leads/export both look "idle" to a write timeout and
+		# get cut mid-response. A truncated CSV the operator re-runs is a second full scan
+		# of osint_entities on a box at 29.3% cpu stall.
+		write_timeout 0s
+		read_timeout 0s
+		# 60 s, not the 5 m default: the console holds one stream per tab, and dead tabs
+		# squatting keep-alives are file descriptors and goroutines on the 64 MB cap.
+		idle_timeout 60s
+	}
+}
+
+# The site key is host+port, and the port is 443: this is the only site block, and the only socket
+# the container publishes. Caddy still manages an internal :80 redirect server, but it is unreachable
+# from outside because the port is not mapped — which is exactly why the challenge here is ALPN.
+# The key carries the hostname because that is what Caddy manages the certificate for — a
+# bare `:443` key leaves the cert name to a `tls` argument, and a single non-email argument
+# there is parsed as an ACME account, not a domain, so you get "no certificate for this SNI"
+# and an error that reads like a token problem.
+#
+# This assumes the domain resolves directly to this host (DNS-only, no proxy in front). If a
+# CDN/proxy is ever put here, the peer Caddy sees becomes the proxy's address, every client
+# collapses into a handful of IPs, and the per-IP limiter stops working. That switch needs
+# trusted_proxies and the real client-IP header handled here — it is not this file, and it is not silent.
+{$KALKI_API_HOST}:443 {
+	# ACME with no DNS provider at all: the global `email` above registers the account, and Caddy
+	# orders TLS-ALPN-01 over the :443 this block already binds. Nothing else is required — the
+	# hostname must simply resolve to this box, which every registrar does for free.
+	#
+	# This used to be `dns cloudflare` (DNS-01), which bought wildcards and no :80 dependency. It
+	# also required an account the operator does not have, so it is gone: a required variable nobody
+	# can fill is not a security posture, it is a boot failure. If a wildcard is ever genuinely
+	# needed, that is the one case for a DNS-01 provider — added here as a deliberate edit, with the
+	# token on the caddy service, never as a silent default.
+	tls {
+		# `issuer acme` is explicit rather than inherited: the default is already Let's Encrypt, and
+		# naming it keeps a future `ca` override from being mistaken for a typo.
+		issuer acme
+	}
+
+	# ── inbound header hygiene, before anything reads a request ────────────────
+	# Strip every forwarding claim the client could have typed, then let reverse_proxy set
+	# the real peer. Without these five lines a caller can send `X-Forwarded-For: 1.2.3.4`
+	# and the api's auth limiter (10/min per IP, CONTRACT §3) buckets every attacker on an
+	# address they chose — one shared bucket for the whole internet, or a unique bucket per
+	# attempt, which is the same thing viewed from the other side.
+	# X-Forwarded-Host is on the list because the api builds absolute URLs and reset links
+	# from it: an attacker-controlled host there is a password-reset link to their domain.
+	# If the api ever trusts an X-Kalki-* header for service-to-service calls, add it here
+	# too. From the public internet every request header is attacker-chosen until this file
+	# says otherwise. X-Kalki-CSRF is the deliberate exception: double-submit requires the
+	# client to send it.
+	request_header -X-Forwarded-For
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Port
+	request_header -X-Real-IP
+
+	# ── headers the app is not allowed to forget ──────────────────────────────
+	# No CSP in this file on purpose: the api sets a per-response CSP with nonces, and a
+	# site-level policy here either duplicates it (two policies, browser takes the union,
+	# app breaks mysteriously) or overrides it (nonce source missing, every inline script
+	# blocked). Keep CSP in api/ where the nonces live.
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		# DENY site-wide, and the consequence is a product decision, not a config detail:
+		# the noVNC login screen cannot be an iframe inside the console. It opens in a
+		# top-level tab (or through the SSH tunnel to 127.0.0.1:6080). If someone later
+		# wants an embedded session viewer, the fix is frame-ancestors from the app's own
+		# CSP — never weakening this line, because the console renders operator-supplied
+		# HTML fragments and an embeddable frame is a clickjacking surface for TAP APPROVALS.
+		X-Frame-Options "DENY"
+		# Nothing in an OSINT console records or geolocates. Denying by default means a
+		# compromised third-party embed in a report view cannot turn the operator's tab into
+		# a recording page or read where their fleet is physically sitting.
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), autoplay=(), fullscreen=(self)"
+		# HSTS. Enabled because there is no :80 listener at all, so there is no
+		# HTTP-only path to lock ourselves out of — but max-age is one week, not a year,
+		# while the origin is new. Do NOT add includeSubDomains or preload until every
+		# sub of this zone (including any staging or rescue host) is genuinely https-only:
+		# preload is a one-way door, and a browser that has seen it will refuse plain http
+		# for the whole zone for the length of max-age, including the recovery page you
+		# would have stood up on :80 to explain the outage.
+		Strict-Transport-Security "max-age=604800"
+		-Server
+	}
+
+	# No `encode` directive anywhere in this file. Caddy compresses only where it is asked,
+	# so the stream and export routes below cannot inherit it by accident, and two cores
+	# spend their cycles on argon2id instead of deflate. If api/ mounts GZipMiddleware, that
+	# middleware MUST exclude /api/v1/stream: gzip buffers until the end of the response,
+	# which is the exact failure this file exists to prevent, and Caddy cannot undo an
+	# upstream that decided to compress a stream on its own.
+
+	# ── deny list ────────────────────────────────────────────────────────────
+	# Not a security boundary — the api's own role checks are. This is so a path that is
+	# meant to exist only inside the network never answers publicly, and so scanner noise
+	# dies at the edge instead of in an authenticated handler.
+	@blocked path /internal/* /admin/* /metrics /debug/* /pprof/* /.env /.git/* /.well-known/acme-challenge/*
+	handle @blocked {
+		# inside its own handle rather than a bare `respond @blocked 403`, so ordering against
+		# the handle routes below is deterministic and not left to matcher-weight sorting.
+		# A body with no content and no echo of the request: a 403 that says "that path exists"
+		# is a map for the person probing it.
+		respond 403
+	}
+	# /.well-known/acme-challenge is denied because no HTTP challenge is in use: TLS-ALPN-01 is proved
+	# at the TLS layer (ALPN `acme-tls/1`), before this matcher ever runs, so blocking the path costs
+	# nothing and a path that responds is a path someone will keep probing. If :80 + HTTP-01 is ever
+	# switched on, THIS line has to go with it — the challenge answers on that exact path.
+
+	# ── the live dashboard: SSE ──────────────────────────────────────────────
+	# GET /api/v1/stream (CONTRACT §4/§5): text/event-stream, heartbeat comment every 15 s,
+	# events new_consumer / job_update / session_alert / tap_request.
+	@api_stream path /api/v1/stream
+	handle @api_stream {
+		# no-transform: a middlebox or an "optimising" upstream that re-encodes the stream is
+		# the same stall wearing a different hat.
+		header Cache-Control "no-cache, no-store, no-transform"
+		header X-Accel-Buffering "no"
+		reverse_proxy kalki-api:8000 {
+			# THE line. -1 flushes every chunk straight to the socket. Left at the default,
+			# Caddy waits for a buffer to fill or the response to close, so the operator's
+			# live dashboard shows nothing for minutes, then dumps everything at once and is
+			# described as "the website is crashing". A 15 s heartbeat comment is smaller than
+			# any buffer, so it never breaks the stall on its own.
+			flush_interval -1
+			# Ask for identity instead of letting the transport advertise gzip upstream: if
+			# api/ mounts a compression middleware, "gzip" + "event-stream" means the whole
+			# body is buffered to be compressed, and this route is exactly the bug again.
+			# Caddy can request identity; it cannot undo a middleware that compresses anyway,
+			# so api/ must exclude /api/v1/stream from compression at the middleware level.
+			header_up -Accept-Encoding
+			transport http {
+				# No idle read/write ceiling on this route (mirrors the servers block). A
+				# long-lived stream with no events for 30 s is healthy, not hung.
+				read_timeout 0s
+				write_timeout 0s
+				dial_timeout 3s
+			}
+		}
+	}
+
+	# ── the download: leads/export ───────────────────────────────────────────
+	# GET /api/v1/leads/export can be a multi-minute streamed CSV.
+	@api_export path /api/v1/leads/export
+	handle @api_export {
+		header Cache-Control "no-store, no-transform"
+		# Content-Encoding must stay absent: gzipping a CSV costs the two cores, hides the
+		# byte count the UI shows as progress, and makes a truncated download indistinguishable
+		# from a complete one to anything that decompresses on the fly.
+		header -Content-Encoding
+		reverse_proxy kalki-api:8000 {
+			# Streaming the file out chunk by chunk instead of holding a finished body.
+			flush_interval -1
+			transport http {
+				# Zero, both directions. A truncated export must not look like a successful
+				# download; a timeout that fires mid-body is how an operator ends up working
+				# from half a lead list and never knows which half.
+				read_timeout 0s
+				write_timeout 0s
+				dial_timeout 3s
+			}
+		}
+	}
+
+	# ── scale-to-zero UIs, woken through sablier ─────────────────────────────
+	# Sablier answers 202 while the container boots and Caddy's forward_auth reads any
+	# non-2xx as a denial, so the FIRST hit after an idle hour shows an error. That is the
+	# correct trade: the alternative is a request path that blocks up to 120 s holding a
+	# connection on the same 64 MB proxy that serves every API route. Tell the operator to
+	# reload once. Do NOT "fix" this by making a failed forward_auth pass — a wake daemon
+	# that fails open is a wake daemon that lets traffic to a container that is not running.
+	@presenton path /presenton/*
+	handle @presenton {
+		# The URI sent to sablier carries the original target so it can key its group state;
+		# the group itself is a header, and it must match sablier's backend map exactly.
+		forward_auth http://sablier:10000 /auth?target=https://{http.request.host}{http.request.uri} {
+			header_up X-Sablier-Group-Name presenton
+			# Single-instance group, so the upstream address is static and we do not need
+			# Sablier's response header to tell us where to route. Two instances would need
+			# that hop, and this box cannot pay for a second chromium.
+			copy_headers X-Sablier-Upgrade
+		}
+		# The cold-boot bound lives in sablier (--group-wait-timeout=120s), not in a per-route
+		# timeout here: two independent timeouts on the same wake path is two failure modes,
+		# and the one you debug is the one you did not set.
+		reverse_proxy presenton:80 {
+			# a deck render is a job, not a page load
+			transport http {
+				read_timeout 0s
+				write_timeout 0s
+				dial_timeout 3s
+			}
+		}
+	}
+
+	# The operator login browser. Same wake path, and the same reason it is only reachable
+	# here: it carries a live authenticated session for a real platform account.
+	@vnc path /vnc/*
+	handle @vnc {
+		forward_auth http://sablier:10000 /auth?target=https://{http.request.host}{http.request.uri} {
+			header_up X-Sablier-Group-Name novnc-login
+			copy_headers X-Sablier-Upgrade
+		}
+		reverse_proxy novnc-login:6080 {
+			# websockify is a long-lived bidirectional pipe; a buffered or idle-timed frame
+			# pipe reads as "the screen froze" while the container is fine.
+			flush_interval -1
+			transport http {
+				read_timeout 0s
+				write_timeout 0s
+				dial_timeout 3s
+			}
+		}
+	}
+
+	# ── everything else ─────────────────────────────────────────────────────
+	handle {
+		reverse_proxy kalki-api:8000 {
+			# Caddy sets these from the real peer AFTER the strip above, so the api sees one
+			# value it can bucket on. The peer here is the real client's address only while nothing
+			# is proxied in front of this host. If a CDN is ever flipped on (orange-cloud style), every
+			# client collapses into a handful of edge IPs and the limiter starts bucketing
+			# the whole world together. That switch needs trusted_proxies plus
+			# the proxy's real-client-IP header handling here, and it is not this file.
+			transport http {
+				# 3 s to connect, then nothing else: no read timeout on the route means a slow
+				# upstream handler is the api's problem to bound, not the proxy's to guess at.
+				# A timeout here would truncate legitimate long enrich/verify calls at an
+				# arbitrary number nobody chose deliberately.
+				dial_timeout 3s
+			}
+			# No active health_checks block: a 2 s probe loop is load the proxy adds to the
+			# thing it is watching, on a box already stalling at 29.3%. Passive marking
+			# (5xx -> failed) is enough, and /api/v1/ops/health is what scripts/ assert.
+			fail_duration 30s
+		}
+	}
+}

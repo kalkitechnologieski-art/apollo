@@ -1,0 +1,123 @@
+-- =====================================================================
+-- KALKI OS · db/provision/grants.sql.in · MariaDB 11 only
+-- =====================================================================
+-- THE SECURITY BOUNDARY OF THE WHOLE SYSTEM. This file is the tenancy claim
+-- in CONTRACT §2 reduced to two statements. Read the four rules at the bottom
+-- before editing anything in it.
+--
+-- Runs second, on the same privileged connection, immediately after
+-- create-org.sql.in. The account must already exist: every statement here is
+-- scoped to '{{TUSER}}'@'%', and MariaDB's REVOKE on a non-existent account is
+-- an error, not a no-op — which is the failure shape you want, because a
+-- silently-skipped grant block is how a tenant ends up with the privileges of
+-- whatever the last successful run left behind.
+--
+-- org={{ORG_ID}}  org8={{ORG8}}  name={{ORG_NAME}}  plan={{PLAN_ID}}
+-- tenant schema={{SCHEMA}}  user={{TUSER}}  control schema={{CONTROL_SCHEMA}}
+-- ({{TPASSWORD}} is deliberately absent from every statement below; see rule 4)
+--
+-- THE TWO TOKENS ARE NOT INTERCHANGEABLE HERE. The grant target is spelled
+-- `kalki\_t\_{{ORG8}}`, not `{{SCHEMA}}`, and that is not decoration. MariaDB
+-- treats unescaped `%` and `_` in a GRANT's database name as LIKE wildcards
+-- even inside backticks, and it resolves them by *specificity, first match wins
+-- and matches are NOT merged*: a grant on `kalki_t_%` outranks nothing and
+-- outranks everything depending on who else holds a pattern, so a wildcard here
+-- would make this tenant's privileges depend on which other tenants exist.
+-- `kalki_t_abcdefgh` therefore also matches `kalki_tXabcdefgh`, and today
+-- nothing is named that. Tomorrow `kalki_t_%` is a ten-tenant leak waiting for
+-- an eleventh name. Escaping both underscores makes the pattern exactly one
+-- schema, always, and the schema's own name cannot be forged: org8 is
+-- [a-z0-9]{8} from api/app/core/db.py::is_org8 before this file is ever
+-- rendered. The backslashes survive only while NO_BACKSLASH_ESCAPES is out of
+-- sql_mode, which infra/03-sysctl.sh pins — flip that mode and these grants
+-- stop matching, loudly, at first connect.
+-- =====================================================================
+
+-- Belt, as the brief requires, and in the only spelling MariaDB accepts: the
+-- ALL-PRIVILEGES/GRANT-OPTION form takes NO ON clause (with one it is a
+-- syntax error), and it is the one REVOKE that clears every level at once —
+-- global, database, table, column and routine. It runs FIRST so that whatever
+-- this account held from an earlier build, a hand-run repair, or a copy of this
+-- file edited by someone in a hurry is gone before the single grant below is
+-- issued. Idempotent by construction: it is legal on an account that holds
+-- nothing, which is the state create-org.sql.in leaves it in.
+--
+-- There is no `REVOKE ... ON \`kalki\_t\_%\`.* FROM ...` line here, tempting as
+-- it looks, because MariaDB has no `REVOKE ... IF EXISTS` and revoking an
+-- absent grant is error 1141 — the belt above already deletes every mysql.db
+-- row this account has, which is the same set, expressed in the syntax that
+-- cannot fail on a clean tenant. MariaDB 13.1 adds an explicit DENY that would
+-- survive a later errant GRANT; this box runs 11.x, so the mechanism is the
+-- absence of a grant and the presence of this line, in that order.
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{{TUSER}}'@'%';
+
+-- The whole of what a tenant may do. Four DML verbs on one schema, and no
+-- seventh character of authority anywhere else on the server:
+--   * no CREATE  — the tenant cannot mint a table, so it cannot widen its own
+--     surface by adding a column the CHECK-less template table would accept.
+--     The schema's shape belongs to db/tenant/001-tenant.sql and nobody else.
+--   * no ALTER / DROP / INDEX / VIEW / TRIGGER / EVENT / ROUTINE — a tenant
+--     cannot re-shape, rename, remove, or add executable code inside its own
+--     data, which also means a tenant cannot create the thing that fires on
+--     another tenant's row.
+--   * no GRANT OPTION — the boundary cannot be handed to a third party by
+--     someone with the tenant's own credentials. This is the one privilege
+--     whose absence is the entire point of the line above.
+--   * no global privilege and no privilege on {{CONTROL_SCHEMA}}, so
+--     `SHOW DATABASES` lists only schemas where the account has table
+--     privileges — i.e. exactly one — and a tenant's own information_schema
+--     walk sees its own tables and nothing else. No FILE either, so a tenant
+--     cannot write a CSV onto this host's disk and read it back out of another
+--     org's backup path.
+--   * DELETE is included, and only inside this schema, because the product
+--     genuinely deletes: outbox rows after delivery, suppression-list
+--     removals, a prospect exercising erasure. It is not the erasure hazard it
+--     looks like: the append-only guarantees live in 001-tenant.sql's own
+--     CHECKs, and the ledger that must never be rewritten is
+--     {{CONTROL_SCHEMA}}.audit_log, which this account cannot name at all.
+-- Table-level grants were rejected deliberately: they would have to be issued
+-- per table, so db/tenant/001-tenant.sql gaining a sixteenth table would
+-- silently produce a tenant that cannot see it, failing as a mystery at first
+-- campaign instead of as a provisioning error.
+GRANT SELECT, INSERT, UPDATE, DELETE ON `kalki\_t\_{{ORG8}}`.* TO '{{TUSER}}'@'%';
+
+-- Re-read the privilege tables. Not required after GRANT/REVOKE, which update
+-- the in-memory copy themselves; it IS required if a repair ever touched
+-- mysql.global_priv / mysql.db directly, which is exactly what an operator
+-- doing this by hand will have done twenty minutes earlier while "just
+-- checking". One statement, no downside, removes a class of
+-- "the grant is there and it does not work" incidents from the runbook.
+FLUSH PRIVILEGES;
+
+-- =====================================================================
+-- FOUR RULES. Any edit to this file that breaks one of them is a tenancy bug,
+-- not a refactor.
+--   1. This file grants four verbs on one schema. If you are adding a fifth
+--      verb or a second target, stop and read CONTRACT §2 again.
+--   2. The order is belt, grant, flush. A grant before the belt is undone by
+--      the belt.
+--   3. The target is spelled from {{ORG8}} with both underscores escaped,
+--      never from {{SCHEMA}}. See the wildcard paragraph above.
+--   4. {{TPASSWORD}} never appears in a statement here. A credential in a
+--      GRANT file is a credential in git, in the backup, and in
+--      general_log. It belongs in create-org.sql.in, which is where the
+--      account is created, and nowhere else.
+--
+-- PROOF, after provisioning any org, run as root on the mariadb container:
+--   SHOW GRANTS FOR '{{TUSER}}'@'%';
+--     -> exactly two lines: USAGE on *.* and the four-verb grant on this
+--        schema. A third line is a finding.
+--   SELECT db, select_priv, insert_priv, update_priv, delete_priv,
+--          create_priv, alter_priv, drop_priv, grant_priv
+--     FROM mysql.db WHERE user = '{{TUSER}}';
+--     -> one row, Y Y Y Y N N N N.
+--   SELECT user, host, db FROM mysql.columns_priv WHERE user = '{{TUSER}}';
+--   SELECT user, host, table_name FROM mysql.tables_priv WHERE user = '{{TUSER}}';
+--     -> both empty. Any row means the belt did not run.
+--   Then, AS the tenant, the two statements that must fail with
+--   ER_TABLEACCESS_DENIED (1142), not with 1146 and not with zero rows:
+--   SELECT COUNT(*) FROM {{CONTROL_SCHEMA}}.users;
+--   SELECT COUNT(*) FROM `kalki_t_<someone else's org8>`.osint_entities;
+--   scripts/verify-tenant runs the cross-tenant read for every provisioned
+--   org on the box; a green `docker compose up` proves none of this.
+-- =====================================================================
