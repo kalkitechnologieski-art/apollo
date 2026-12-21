@@ -1,26 +1,25 @@
 import type { NextConfig } from 'next';
 
 /**
- * Cookies are `__Host-` prefixed, so the console and the gateway must share the
- * eTLD+1 (app.<zone> / api.<zone>). The rewrite below only exists for a laptop run
- * where no TLS terminator is in front of the gateway; in production the browser
- * talks to api.<zone> directly and this list is empty.
+ * The gateway is reached through `app/api/v1/[[...path]]/route.ts`, not through a rewrite and
+ * never directly by the browser. Its session cookies are `__Host-` prefixed with
+ * `SameSite=Strict`, so any cross-origin base URL drops them and the console looks like it
+ * cannot hold a session — same-origin proxying is the transport, not a convenience.
+ *
+ * KALKI_API_PROXY_ORIGIN is read at runtime by that route handler, so re-pointing the console at
+ * a new tunnel needs an env change and a redeploy, not a code change.
  */
-const gateway = process.env.KALKI_API_PROXY_ORIGIN;
+const gateway = process.env.KALKI_API_PROXY_ORIGIN ?? 'https://clouds-offer-relief-amount.trycloudflare.com';
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   output: 'standalone',
   images: {
-    remotePatterns: gateway ? [{ protocol: 'https', hostname: new URL(gateway).hostname }] : [],
+    remotePatterns: [{ protocol: 'https', hostname: new URL(gateway).hostname }],
   },
   experimental: {
     optimizePackageImports: ['lucide-react', 'maplibre-gl', '@tanstack/react-table'],
-  },
-  async rewrites() {
-    if (!gateway) return [];
-    return [{ source: '/api/v1/:path*', destination: `${gateway}/api/v1/:path*` }];
   },
 };
 
