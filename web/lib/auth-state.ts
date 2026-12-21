@@ -57,7 +57,7 @@ export function transition(state: AuthState, event: AuthEvent, attempts: number)
         return {
           state: {
             kind: 'locked',
-            retryAfterSeconds: event.retryAfterSeconds ?? lockoutSeconds(attempts + 1) || 60,
+            retryAfterSeconds: event.retryAfterSeconds ?? (lockoutSeconds(attempts + 1) || 60),
             reason: event.code === 'rate_limited' ? 'ip' : 'account',
           },
           attempts: attempts + 1,
@@ -79,7 +79,7 @@ export function transition(state: AuthState, event: AuthEvent, attempts: number)
         return {
           state: {
             kind: 'locked',
-            retryAfterSeconds: event.retryAfterSeconds ?? lockoutSeconds(nextAttempts) || 60,
+            retryAfterSeconds: event.retryAfterSeconds ?? (lockoutSeconds(nextAttempts) || 60),
             reason: event.code === 'rate_limited' ? 'ip' : 'account',
           },
           attempts: nextAttempts,

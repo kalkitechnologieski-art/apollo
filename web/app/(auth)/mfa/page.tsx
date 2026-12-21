@@ -197,7 +197,7 @@ export default function MfaPage() {
             <p className="text-sm text-parchment">Two-step is on for {me.email}</p>
             <p className="mt-0.5 text-xs text-muted">Generating a new secret invalidates the old one and the codes you hold.</p>
           </div>
-          <ActionButton action="auth.enrollMfa" onDone={() => setEnrollment(undefined)} />
+          <ActionButton action="auth.enrollMfa" onDone={() => setEnrollment(null)} />
         </div>
       ) : null}
     </div>

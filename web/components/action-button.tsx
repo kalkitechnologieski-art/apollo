@@ -24,6 +24,8 @@ export interface ActionButtonProps {
   optimistic?: () => () => void;
   invalidate?: readonly (readonly string[])[];
   onDone?: (result: unknown) => void;
+  /** Overrides the matrix success copy, e.g. a result-specific sentence. */
+  success?: string;
   className?: string;
 }
 
@@ -46,6 +48,7 @@ export function ActionButton({
   optimistic,
   invalidate,
   onDone,
+  success,
   className,
 }: ActionButtonProps) {
   const spec = matrixById.get(action);
@@ -60,7 +63,7 @@ export function ActionButton({
   const hint = !allowed ? reason(spec.capability) : (blocked ?? null);
 
   const fire = async () => {
-    const result = await run({ params, body, query, optimistic, invalidate });
+    const result = await run({ params, body, query, optimistic, invalidate, success });
     if (result !== null) onDone?.(result);
   };
 

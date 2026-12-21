@@ -1,13 +1,13 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Plus, Radar } from 'lucide-react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import type { SignalRule } from '../../../types/api';
+import type { KalkiStreamEvent, SignalRule } from '../../../types/api';
 import { api } from '../../../lib/api';
 import { ago, clock, dayMonth, num } from '../../../lib/format';
 import { useKalkiSse } from '../../../hooks/use-kalki-sse';
@@ -51,6 +51,11 @@ export default function SignalsPage() {
     retry: (count, error) => !isNotFound(error) && count < 2,
   });
   const stream = useKalkiSse();
+  const queryClient = useQueryClient();
+  const lastEvent = useMemo<KalkiStreamEvent | null>(() => {
+    const events = Object.values(stream.last).filter((event): event is KalkiStreamEvent => Boolean(event));
+    return events.length ? events.reduce((a, b) => (b.received_at > a.received_at ? b : a)) : null;
+  }, [stream.last]);
 
   const items = rules.data?.items ?? [];
   const enabledCount = items.filter((rule) => rule.enabled).length;
@@ -142,9 +147,12 @@ export default function SignalsPage() {
   ];
 
   function removeLocally(ruleId: string) {
-    const previous = rules.data;
-    rules.setData((current) => (current ? { ...current, items: current.items.filter((r) => r.rule_id !== ruleId) } : current));
-    return () => rules.setData(previous);
+    const key = ['signals', 'rules'] as const;
+    const previous = queryClient.getQueryData<typeof rules.data>(key);
+    queryClient.setQueryData(key, (current: typeof rules.data) =>
+      current ? { ...current, items: current.items.filter((rule) => rule.rule_id !== ruleId) } : current,
+    );
+    return () => queryClient.setQueryData(key, previous);
   }
 
   return (
@@ -227,7 +235,7 @@ export default function SignalsPage() {
           right={<ActionButton action="signals.reload" variant="quiet" size="xs" invalidate={[['signals', 'feed']]} />}
         >
           {feed.isPending ? (
-            <CardSkeleton count={4} />
+            <CardSkeleton lines={4} />
           ) : feed.isError && isNotFound(feed.error) ? (
             <MissingRead what="the collected signal rows" gapId="G12" />
           ) : live.length === 0 ? (
@@ -265,16 +273,16 @@ export default function SignalsPage() {
                 <dd className="kk-num text-lg text-parchment">{num(count)}</dd>
               </div>
             ))}
-            {stream.counts.total === undefined ? (
+            {Object.values(stream.counts).every((count) => count === 0) ? (
               <p className="col-span-2 text-2xs text-muted">
                 No event has arrived yet. The stream heartbeats every 15 seconds, so an idle lane still keeps this
                 connection open.
               </p>
             ) : null}
           </dl>
-          {stream.last ? (
+          {lastEvent ? (
             <p className="mt-3 text-2xs text-muted">
-              Last event: {stream.last.name.replace(/_/g, ' ')} at {clock(new Date(stream.last.received_at).toISOString())}
+              Last event: {lastEvent.name.replace(/_/g, ' ')} at {clock(new Date(lastEvent.received_at).toISOString())}
             </p>
           ) : null}
         </Panel>

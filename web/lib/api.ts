@@ -353,7 +353,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
 
 // ---------------------------------------------------------------- endpoint map (§5)
 
-export interface LeadSearchQuery {
+export type LeadSearchQuery = {
   q?: string;
   crm_stage?: string;
   entity_role?: string;

@@ -163,6 +163,7 @@ export function KalkiTable<T>({
   }, [fetchNextPage, flat.length, hasNextPage, loadingMore, tailIndex]);
 
   const visibleLeaf = table.getVisibleLeafColumns();
+  const headersById = new Map(table.getFlatHeaders().map((header) => [header.column.id, header]));
 
   return (
     <div className="kk-panel overflow-hidden">
@@ -254,17 +255,20 @@ export function KalkiTable<T>({
               className="sticky top-0 z-10 grid border-b kk-hairline bg-obsidian-850/95 backdrop-blur-sm"
               style={{ gridTemplateColumns: gridTemplate(visibleLeaf) }}
             >
-              {visibleLeaf.map((column, index) => (
-                <div
-                  key={column.id}
-                  role="columnheader"
-                  aria-colindex={index + 1}
-                  className="kk-label truncate px-2.5 py-2"
-                  style={{ textAlign: numericColumn(column.id) ? 'right' : 'left' }}
-                >
-                  {flexRender(column.columnDef.header, column.getContext())}
-                </div>
-              ))}
+              {visibleLeaf.map((column, index) => {
+                const header = headersById.get(column.id);
+                return (
+                  <div
+                    key={column.id}
+                    role="columnheader"
+                    aria-colindex={index + 1}
+                    className="kk-label truncate px-2.5 py-2"
+                    style={{ textAlign: numericColumn(column.id) ? 'right' : 'left' }}
+                  >
+                    {header ? flexRender(header.column.columnDef.header, header.getContext()) : column.id}
+                  </div>
+                );
+              })}
             </div>
 
             <div role="rowgroup" style={{ height: rowVirtualizer.getTotalSize(), position: 'relative' }}>

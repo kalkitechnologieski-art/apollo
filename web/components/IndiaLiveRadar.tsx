@@ -113,9 +113,9 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
       map.on('click', 'kalki-clusters', async (event) => {
         const features = map.queryRenderedFeatures(event.point, { layers: ['kalki-clusters'] });
         const picked = features[0];
-        if (!picked?.id === undefined) return;
+        if (!picked || picked.id === undefined) return;
         const source = map.getSource('kalki-pins');
-        if (!(source instanceof maplibregl.GeoJSONSource) || picked.id === undefined) return;
+        if (!(source instanceof maplibregl.GeoJSONSource)) return;
         const zoom = await source.getClusterExpansionZoom(picked.id as number);
         const center = (picked.geometry as { coordinates?: [number, number] }).coordinates;
         if (!center) return;
@@ -124,7 +124,7 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
 
       map.on('click', 'kalki-pins', (event) => {
         const feature = event.features?.[0];
-        if (!feature) return;
+        if (!feature || feature.geometry.type !== 'Point') return;
         const props = feature.properties as unknown as MapPin;
         selectRef.current?.(props);
         const reduced = prefersReducedMotion();

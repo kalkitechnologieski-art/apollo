@@ -8,7 +8,8 @@ import { clsx } from 'clsx';
 import type { Lead } from '../../../types/api';
 import { downloadText, num, ago } from '../../../lib/format';
 import { slugStamp } from '../../../lib/format';
-import { useLeads, useSavedViews, useSelection, useLeadRowPatcher, type LeadSearchQuery } from '../../../hooks/use-leads';
+import type { LeadSearchQuery } from '../../../lib/api';
+import { useLeads, useSavedViews, useSelection, useLeadRowPatcher } from '../../../hooks/use-leads';
 import { usePermission, useSession } from '../../../hooks/use-permission';
 import { ActionButton } from '../../../components/action-button';
 import { KalkiTable, tableColumnIds } from '../../../components/kalki-table';
@@ -51,7 +52,8 @@ const viewSchema = z.object({
 });
 
 export default function LeadsPage() {
-  const { org8 } = useSession();
+  const { me } = useSession();
+  const org8 = me?.org8 ?? null;
   const { can } = usePermission();
   const [filters, setFilters] = useState<LeadSearchQuery>({ limit: 200, crm_stage: '', entity_role: 'consumer' });
   const [draft, setDraft] = useState('');

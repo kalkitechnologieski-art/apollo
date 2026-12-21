@@ -16,7 +16,7 @@ import {
 } from '../../../lib/auth-state';
 import { Button } from '../../../components/ui/button';
 import { Field, TextInput } from '../../../components/ui/field';
-import { Link } from 'next/link';
+import Link from 'next/link';
 
 const passwordSchema = z.object({
   email: z.string().min(1, 'Enter the address on your seat.').email('That is not an email address.'),
@@ -79,8 +79,8 @@ function LoginFlow() {
       seedCsrfToken(challenge.csrfToken ?? null);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'unknown';
-      setError(failureCopy(code, err instanceof ApiError ? err.retryAfterSeconds : undefined));
-      send({ type: 'password_rejected', code, retryAfterSeconds: err instanceof ApiError ? err.retryAfterSeconds : undefined });
+      setError(failureCopy(code, err instanceof ApiError ? (err.retryAfterSeconds ?? undefined) : undefined));
+      send({ type: 'password_rejected', code, retryAfterSeconds: err instanceof ApiError ? (err.retryAfterSeconds ?? undefined) : undefined });
       passwordForm.setValue('password', '');
     } finally {
       setBusy(false);
@@ -101,8 +101,8 @@ function LoginFlow() {
       send({ type: 'password_accepted', needs: challenge.needs, challengeToken: challenge.challengeToken });
     } catch (err) {
       const e = err instanceof ApiError ? err : null;
-      setError(failureCopy(e?.code ?? 'unknown', e?.retryAfterSeconds));
-      send({ type: 'code_rejected', code: e?.code ?? 'unknown', retryAfterSeconds: e?.retryAfterSeconds });
+      setError(failureCopy(e?.code ?? 'unknown', e?.retryAfterSeconds ?? undefined));
+      send({ type: 'code_rejected', code: e?.code ?? 'unknown', retryAfterSeconds: e?.retryAfterSeconds ?? undefined });
       codeForm.setValue('code', '');
     } finally {
       setBusy(false);

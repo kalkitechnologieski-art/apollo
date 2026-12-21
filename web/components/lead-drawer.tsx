@@ -2,11 +2,11 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { MapPin, Sparkles, Swords } from 'lucide-react';
-import type { LeadDetail, ProvenanceRecord } from '../../types/api';
-import { ago, clock, hostOf, num } from '../../lib/format';
-import { stageLabels } from '../../lib/tokens';
-import { useLead, useLeadRowPatcher } from '../../hooks/use-leads';
-import { usePermission } from '../../hooks/use-permission';
+import type { LeadDetail, ProvenanceRecord } from '../types/api';
+import { ago, clock, hostOf, num } from '../lib/format';
+import { stageLabels } from '../lib/tokens';
+import { useLead, useLeadRowPatcher } from '../hooks/use-leads';
+import { usePermission } from '../hooks/use-permission';
 import { ActionButton } from './action-button';
 import { Drawer, Modal } from './ui/dialog';
 import { Button } from './ui/button';

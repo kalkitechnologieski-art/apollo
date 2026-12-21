@@ -1,5 +1,5 @@
 import { clsx } from 'clsx';
-import { density } from '../lib/tokens';
+import { density } from '../../lib/tokens';
 
 export function Skeleton({ className }: { className?: string }) {
   return <span aria-hidden className={clsx('kk-skeleton block', className)} />;

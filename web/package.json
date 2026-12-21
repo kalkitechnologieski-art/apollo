@@ -2,7 +2,7 @@
   "name": "@kalki-os/web",
   "version": "0.1.0",
   "private": true,
-  "description": "KALKI OS tenant console — OSINT, lead triage and Tap Law surface",
+  "description": "KALKI OS tenant console \u2014 OSINT, lead triage and Tap Law surface",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -24,7 +24,6 @@
     "@tanstack/react-query": "^5.90.2",
     "@tanstack/react-table": "^8.21.3",
     "@tanstack/react-virtual": "^3.13.18",
-    "class-variance-authority": "^0.4.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.545.0",
     "maplibre-gl": "^5.14.0",
@@ -44,6 +43,7 @@
     "@types/node": "^22.18.0",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.1",
+    "@types/geojson": "^7946.0.16",
     "@vitejs/plugin-react": "^5.0.4",
     "jsdom": "^27.0.0",
     "tailwindcss": "^4.1.16",
