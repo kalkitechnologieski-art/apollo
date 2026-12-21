@@ -15,9 +15,11 @@
 -- ---------------------------------------------------------------------
 -- 1. connect_flows — one row per connector handshake, single-use, short-lived, fail-closed.
 -- ---------------------------------------------------------------------
+USE `kalki_control`;
+
 CREATE TABLE IF NOT EXISTS connect_flows (
   id         CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  org_id     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org_id     VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   initiated_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   -- Neutral capability label the UI shows ("WhatsApp business messaging"). The connector platform's
   -- own name lives in config and in one adapter module, never here, because this row is readable by

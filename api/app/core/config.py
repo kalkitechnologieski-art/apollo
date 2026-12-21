@@ -66,7 +66,8 @@ def _port(env: Mapping[str, str], name: str, problems: list[str], default: int) 
     return value
 
 
-def _posnum(env: Mapping[str, str], name: str, problems: list[str], default: float, *, integer: bool = False):
+def _posnum(env: Mapping[str, str], name: str, problems: list[str], default: float, *, integer: bool = False,
+            maximum: float = 86_400):
     raw = env.get(name, "").strip()
     if not raw:
         return int(default) if integer else default
@@ -75,7 +76,7 @@ def _posnum(env: Mapping[str, str], name: str, problems: list[str], default: flo
     except ValueError:
         problems.append(name)
         return int(default) if integer else default
-    if not value > 0 or value > 86_400:
+    if not value > 0 or value > maximum:
         problems.append(name)
         return int(default) if integer else default
     return int(value) if integer else value
@@ -282,7 +283,11 @@ class Settings:
             ("whatsapp_per_hour", "KALKI_WHATSAPP_PER_HOUR", 2, True),
             ("whatsapp_min_gap_s", "KALKI_WHATSAPP_MIN_GAP_S", 1800, True),
         ):
-            opts[key] = _posnum(env, name, problems, default, integer=as_int)
+            # The 86,400 ceiling is right for seconds-shaped tunables but NOT for the contract's
+            # own 7-day refresh TTL (604800) or the 128 KB bulk body limit (131072) — capping them
+            # there rejected the Config defaults themselves and refused every boot that set them.
+            limit = {"refresh_ttl_s": 604_800, "bulk_body_limit": 1_000_000}.get(key, 86_400)
+            opts[key] = _posnum(env, name, problems, default, integer=as_int, maximum=limit)
         start = _posnum(env, "KALKI_SEND_WINDOW_START", problems, 9, integer=True)
         end = _posnum(env, "KALKI_SEND_WINDOW_END", problems, 23, integer=True)
         if not 0 <= start < end <= 24:

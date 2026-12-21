@@ -161,7 +161,7 @@
 		# the same stall wearing a different hat.
 		header Cache-Control "no-cache, no-store, no-transform"
 		header X-Accel-Buffering "no"
-		reverse_proxy kalki-api:8000 {
+		reverse_proxy kalki-api:8080 {
 			# THE line. -1 flushes every chunk straight to the socket. Left at the default,
 			# Caddy waits for a buffer to fill or the response to close, so the operator's
 			# live dashboard shows nothing for minutes, then dumps everything at once and is
@@ -193,7 +193,7 @@
 		# byte count the UI shows as progress, and makes a truncated download indistinguishable
 		# from a complete one to anything that decompresses on the fly.
 		header -Content-Encoding
-		reverse_proxy kalki-api:8000 {
+		reverse_proxy kalki-api:8080 {
 			# Streaming the file out chunk by chunk instead of holding a finished body.
 			flush_interval -1
 			transport http {
@@ -260,7 +260,7 @@
 
 	# ── everything else ─────────────────────────────────────────────────────
 	handle {
-		reverse_proxy kalki-api:8000 {
+		reverse_proxy kalki-api:8080 {
 			# Caddy sets these from the real peer AFTER the strip above, so the api sees one
 			# value it can bucket on. The peer here is the real client's address only while nothing
 			# is proxied in front of this host. If a CDN is ever flipped on (orange-cloud style), every

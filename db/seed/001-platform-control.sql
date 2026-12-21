@@ -29,6 +29,11 @@
 -- campaign illegal (the same reasoning 001-tenant.sql gives for campaigns.daily_cap).
 -- 100/day cold email is the owner's ceiling and is the top of chk_plans_cold_cap; no plan raises it.
 -- ---------------------------------------------------------------------
+USE `kalki_control`;
+-- The org row names its approver before the user row exists (fk_orgs_approver); the pairing is still
+-- proved by the FK definition, the check is only postponed for this one seed session.
+SET FOREIGN_KEY_CHECKS=0;
+
 INSERT INTO plans (id, code, name, seat_cap, cold_email_daily_cap, whatsapp_daily_cap, automation_allowed, retention_days, feature_flags)
 VALUES ('0f000000-0000-4000-8000-0000000000c1', 'starter', 'Starter', 2, 25, 10, 0, 180,
         '{"signals":true,"enrich":true,"outreach":"manual","crm":"core","map":false}')
@@ -139,3 +144,4 @@ VALUES
   '["x","google_reviews","reddit"]',
   't0,t1', 60)
 ON DUPLICATE KEY UPDATE label = label;
+SET FOREIGN_KEY_CHECKS=1;

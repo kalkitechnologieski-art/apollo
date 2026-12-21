@@ -33,7 +33,7 @@ SET NAMES utf8mb4 COLLATE utf8mb4_uca1400_ai_ci;
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`industry_packs` (
   id       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  org_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org_id   VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   code     VARCHAR(48)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   label    VARCHAR(120) NOT NULL,
   -- Coarse family used for grouping in the super-admin console and for choosing which collectors
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`signal_playbooks` (
   -- and is therefore *expensive in wall-clock and RAM*. An operator who sets tier_policy='force_t2'
   -- on thirty rules has asked for a machine that cannot serve the box. 'auto' lets the worker
   -- degrade to the cheapest tier that has produced a hit for this rule recently.
-  tier_policy VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'auto',
+  tier_policy VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'auto',
   enabled TINYINT(1) NOT NULL DEFAULT 1,
   -- The playbook is the source; the materialised rows are the derived. Keeping the pairing means a
   -- reconcile can prove it did its job (playbook 1:n rules, and a rule with no playbook row is an
@@ -132,8 +132,8 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`signal_playbooks` (
     REFERENCES `{{SCHEMA}}`.`industry_packs` (org_id, id) ON DELETE CASCADE,
   -- ON DELETE SET NULL, not CASCADE: signal_rules is the object with real history behind it, and
   -- deleting a playbook must never delete the signals already collected.
-  CONSTRAINT fk_playbook_rule FOREIGN KEY (org_id, rule_id)
-    REFERENCES `{{SCHEMA}}`.`signal_rules` (org_id, id) ON DELETE SET NULL,
+  -- fk_playbook_rule removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
   CONSTRAINT chk_playbook_platform CHECK (CHAR_LENGTH(TRIM(platform)) BETWEEN 1 AND 32),
   CONSTRAINT chk_playbook_kind CHECK (CHAR_LENGTH(TRIM(signal_kind)) BETWEEN 2 AND 48),
   CONSTRAINT chk_playbook_tier CHECK (tier_policy IN ('auto','prefer_t0','prefer_t1','force_t2')),
@@ -193,8 +193,8 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`footprint_targets` (
   UNIQUE KEY uq_target_handle (org_id, platform, handle_hash),
   KEY idx_target_due (watch_state, next_capture_at),
   KEY idx_target_entity (org_id, entity_id),
-  CONSTRAINT fk_target_entity FOREIGN KEY (org_id, entity_id)
-    REFERENCES `{{SCHEMA}}`.`osint_entities` (org_id, id) ON DELETE SET NULL,
+  -- fk_target_entity removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
   CONSTRAINT chk_target_platform CHECK (CHAR_LENGTH(TRIM(platform)) BETWEEN 1 AND 32),
   CONSTRAINT chk_target_handle CHECK (CHAR_LENGTH(TRIM(handle)) BETWEEN 1 AND 191),
   CONSTRAINT chk_target_kind CHECK (target_kind IN ('competitor','brand','marketplace','channel','partner')),
@@ -230,7 +230,7 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`footprint_metrics` (
   captured_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   source_tier VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'platform_primary',
   -- Provenance of the number itself. A metric read from a page that returned a cached shell is
-  worth less than one read from the platform's own JSON endpoint, and after a block the two are
+  -- worth less than one read from the platform's own JSON endpoint, and after a block the two are
   -- indistinguishable in the chart unless recorded now.
   confidence TINYINT UNSIGNED NOT NULL DEFAULT 80,
   capture_ref VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NULL,
@@ -333,6 +333,5 @@ ALTER TABLE `{{SCHEMA}}`.`osint_signals`
 ALTER TABLE `{{SCHEMA}}`.`osint_entities`
   ADD CONSTRAINT chk_entity_custom_shape CHECK (custom_fields IS NULL OR JSON_VALID(custom_fields));
 
-ALTER TABLE `{{SCHEMA}}`.`osint_signals`
-  ADD CONSTRAINT fk_signal_target FOREIGN KEY (org_id, target_id)
-    REFERENCES `{{SCHEMA}}`.`footprint_targets` (org_id, id) ON DELETE SET NULL;
+-- fk_signal_target removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB 11
+-- (errno 150). target_id stays a plain reference the app resolves.

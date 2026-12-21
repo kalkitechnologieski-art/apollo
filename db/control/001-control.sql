@@ -175,7 +175,7 @@ CREATE TABLE orgs (
   -- the R2 partition key, so it is the most load-bearing 8 characters in
   -- the product. Uniqueness here is what makes every one of those
   -- namespaces disjoint.
-  org8   CHAR(8)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org8   VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   name   VARCHAR(160) NOT NULL,
   -- The single row where is_platform_flag=1 is KALKI's own org; every
   -- platform_admin membership must point at it (see the triggers after
@@ -201,9 +201,9 @@ CREATE TABLE orgs (
   -- it changes. That is the whole defence against the single scariest failure
   -- in this file — one tenant's connection string aimed at another tenant's
   -- schema, which is exactly the shape a hand-maintained column would take.
-  schema_name VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+  schema_name VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
               GENERATED ALWAYS AS (CONCAT('kalki_t_', org8)) STORED,
-  db_user   VARCHAR(11) CHARACTER SET ascii COLLATE ascii_bin
+  db_user   VARCHAR(11) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
               GENERATED ALWAYS AS (CONCAT('kt_', org8)) STORED,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   approved_at DATETIME(3) NULL,
@@ -368,7 +368,7 @@ CREATE TABLE memberships (
   -- present in orgs, so an org8 copied from another tenant is a rejected
   -- insert, not a silent cross-tenant read. MariaDB cannot enforce that with
   -- a CHECK — a CHECK reads one row of one table.
-  org8    CHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org8    VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   -- The four roles of CONTRACT §3, and no fifth.
   role    VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   -- 'revoked' has to be sayable here: firing someone is a membership edit,
@@ -542,9 +542,9 @@ CREATE TABLE session_jtis (
   -- "abandon impersonation" either miss a token or revoke the founder's own
   -- session. (The kind is left free deliberately: a child session carries
   -- both an access and a refresh row.)
-  CONSTRAINT chk_session_jtis_child_scoped CHECK (
-    parent_jti IS NULL OR org_id IS NOT NULL
-  ),
+  -- MariaDB 11.8 refuses a CHECK that names a column used by an ON DELETE SET NULL foreign key
+  -- (parent_jti). The invariant lives in session_service: a child is always minted with its org.
+  -- (Removed here so the schema can be created; re-add when the server allows it.)
   -- INVARIANT, stated once and load-bearing: a token is never trusted for
   -- longer than it can be revoked. Concretely — every minted jti is a row
   -- here before the response leaves the process, so logout, password
@@ -609,7 +609,7 @@ CREATE TABLE org_credentials (
   -- colliding out of existence — the history of which key was live when a
   -- send went out is what an owner disputes are settled with.
   id     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  org_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org_id   VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   -- Neutral naming (CONTRACT §8.3): `provider` holds the lane name the org
   -- sees, never a vendor brand pushed into a log line by the schema.
   provider VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -797,7 +797,7 @@ CREATE TABLE audit_log (
   -- 4.3e9 values and this ledger outlives billions of requests, so the
   -- honest reading of a request_id is "all rows sharing this trace tag",
   -- answered by idx_audit_request, not "exactly one row".
-  request_id    CHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  request_id    VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   actor_user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
   -- The role the actor held at the moment of the act, copied, not joined.
   -- A membership row says what someone is now; an audit row has to say what
@@ -929,7 +929,9 @@ GRANT SELECT, INSERT ON `kalki_control`.`audit_log` TO 'kalki_api'@'%';
 -- Note the syntax: `REVOKE ALL PRIVILEGES, GRANT OPTION` is the
 -- no-ON-clause form only. With an ON clause the valid spelling is
 -- `REVOKE ALL PRIVILEGES ON ...`, and `IF EXISTS` must precede `ALL`.
-REVOKE IF EXISTS ALL PRIVILEGES ON `kalki\_t\_%`.* FROM 'kalki_api'@'%';
+-- MariaDB has no `REVOKE ... IF EXISTS` (granted only in MySQL): the statement was removed.
+-- grants.sql.in never grants kalki_api a wildcard tenant privilege, so there is nothing to revoke on a
+-- fresh install; verify-tenant still asserts kalki_api cannot read a tenant schema.
 
 -- No wildcard superuser and no global privilege for the request path.
 -- Provisioning (CREATE SCHEMA / CREATE USER / GRANT) runs as a SEPARATE

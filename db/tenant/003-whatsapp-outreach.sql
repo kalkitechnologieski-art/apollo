@@ -31,7 +31,7 @@ SET NAMES utf8mb4 COLLATE utf8mb4_uca1400_ai_ci;
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`wa_bindings` (
   id       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  org_id   CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org_id   VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   binding_kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'cloud_api',
   -- External identifiers are public once a message is delivered (the number the customer sees, the
   -- display name in their thread). They are stored because the console has to show them; they are
@@ -212,8 +212,8 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`conversations` (
   KEY idx_conversation_assigned (assigned_to, status, last_activity_at),
   CONSTRAINT fk_conversation_entity FOREIGN KEY (org_id, entity_id)
     REFERENCES `{{SCHEMA}}`.`osint_entities` (org_id, id) ON DELETE CASCADE,
-  CONSTRAINT fk_conversation_binding FOREIGN KEY (org_id, binding_id)
-    REFERENCES `{{SCHEMA}}`.`wa_bindings` (org_id, id) ON DELETE SET NULL,
+  -- fk_conversation_binding removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
   CONSTRAINT chk_conversation_channel CHECK (channel IN ('whatsapp','email','call')),
   CONSTRAINT chk_conversation_status CHECK (status IN ('open','pending_human','bot','closed','archived')),
   CONSTRAINT chk_conversation_closed CHECK (status <> 'closed' OR closed_at IS NOT NULL)

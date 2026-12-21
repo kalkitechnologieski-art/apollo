@@ -17,7 +17,7 @@ RUN apt-get update \
 WORKDIR /srv/kalki
 
 COPY requirements.txt ./
-RUN pip install --no-deps -r requirements.txt
+RUN pip install -r requirements.txt
 
 COPY app ./app
 

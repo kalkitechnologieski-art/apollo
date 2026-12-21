@@ -243,7 +243,6 @@ services:
       # replica, proxy) can be expressed without touching config.
       KALKI_TENANT_DB_HOST: mariadb
       KALKI_TENANT_DB_PORT: "3306"
-      KALKI_TENANT_DB_SECRET: ${KALKI_TENANT_DB_SECRET:?required}
       # --- pools ---
       # 6 max on control against mariadb's max_connections=40 and one tenant
       # pool of 8 per org account (db/provision/create-org.sql.in ceilings the
@@ -320,7 +319,7 @@ services:
       # /api/v1/ops/health (CONTRACT §5) is the only route here that answers without a
       # session, and it must say nothing you would not say out loud. 40 s start period:
       # argon2 + pool warm on a throttled core is slow the first time and that is not a failure.
-      test: ["CMD-SHELL", "python -c \"import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ops/health',timeout=4).status==200 else 1)\""]
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/v1/ops/health',timeout=4).status==200 else 1)\""]
       interval: 30s
       timeout: 6s
       retries: 3
