@@ -70,7 +70,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-dvh">
+    <div className="kk-grain flex min-h-dvh">
       <aside className="sticky top-0 hidden h-dvh w-[15rem] shrink-0 flex-col border-r kk-hairline bg-obsidian-950/70 lg:flex">
         <div className="flex items-center gap-2.5 border-b kk-hairline px-4 py-3.5">
           <span
@@ -90,9 +90,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </span>
           <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-parchment">{brand?.org_name ?? 'KALKI OS'}</p>
+            <p className="kk-wordmark truncate text-sm text-parchment">{brand?.org_name ?? 'ASTRADESK'}</p>
             <p className="kk-label">
-              {impersonating ? 'client view' : isPlatformAdmin ? 'platform' : 'tenant console'}
+              {impersonating ? 'client view' : isPlatformAdmin ? 'by KALKI Intelligence · platform' : 'by KALKI Intelligence'}
             </p>
           </div>
         </div>
@@ -195,7 +195,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Workspace navigation">
           <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-obsidian-950/75 backdrop-blur-sm" onClick={() => setNavOpen(false)} />
           <nav className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col gap-0.5 overflow-y-auto border-r kk-hairline bg-obsidian-950 p-2">
-            <p className="kk-label px-2.5 pb-1 pt-2">{brand?.org_name ?? 'KALKI OS'}</p>
+            <p className="kk-label px-2.5 pb-1 pt-2">{brand?.org_name ?? 'ASTRADESK'}</p>
             {NAV.filter((item) => can(item.capability)).map((item) => {
               const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
               return (

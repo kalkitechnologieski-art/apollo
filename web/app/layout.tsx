@@ -1,11 +1,17 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter, JetBrains_Mono } from 'next/font/google';
+import { Inter, JetBrains_Mono, Space_Grotesk } from 'next/font/google';
 import { AppProviders } from '../components/providers';
 import './globals.css';
 
 const sans = Inter({
   subsets: ['latin'],
   variable: '--font-kalki-sans',
+  display: 'swap',
+});
+
+const display = Space_Grotesk({
+  subsets: ['latin'],
+  variable: '--font-kalki-display',
   display: 'swap',
 });
 
@@ -17,17 +23,17 @@ const mono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: 'KALKI OS — client console',
-    template: '%s · KALKI OS',
+    default: 'ASTRADESK — by KALKI Intelligence',
+    template: '%s · ASTRADESK',
   },
   description:
     'Work your own intelligence pipeline: consumers found, evidence behind every claim, and approvals you control.',
-  applicationName: 'KALKI OS',
+  applicationName: 'ASTRADESK',
   robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {
-  themeColor: '#0B132B',
+  themeColor: '#02040A',
   colorScheme: 'dark',
   width: 'device-width',
   initialScale: 1,
@@ -35,7 +41,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
+    <html lang="en" className={`${sans.variable} ${mono.variable} ${display.variable}`}>
       <body className="font-sans text-base antialiased">
         <a
           href="#kalki-main"

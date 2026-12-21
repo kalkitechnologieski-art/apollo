@@ -20,30 +20,33 @@
   13px that must be read uses parchment-dim or muted, gold carries accent and state.
 */
 @theme {
-  --color-obsidian-950: #060c1c;
-  --color-obsidian-900: #0b132b;
-  --color-obsidian-850: #0e1834;
-  --color-obsidian-800: #121f42;
-  --color-obsidian-700: #1b2c56;
-  --color-obsidian-600: #26396a;
+  --color-obsidian-950: #02040a;
+  --color-obsidian-900: #060a16;
+  --color-obsidian-850: #0c1224;
+  --color-obsidian-800: #111a33;
+  --color-obsidian-700: #172447;
+  --color-obsidian-600: #22345f;
 
-  --color-parchment: #e8edf8;
-  --color-parchment-dim: #c6d0e6;
-  --color-muted: #96a3c4;
-  --color-faint: #6e7c9e;
+  --color-parchment: #f8fafc;
+  --color-parchment-dim: #dbe3f0;
+  --color-muted: #94a3b8;
+  --color-faint: #64748b;
 
-  --color-gold-300: #e3ce8a;
-  --color-gold-400: #d9b84a;
-  --color-gold-500: #c9a227;
-  --color-gold-600: #a8851b;
-  --color-gold-deep: #8a6f1b;
+  --color-gold-300: #f6e3ae;
+  --color-gold-400: #efcc73;
+  --color-gold-500: #e5b84b;
+  --color-gold-600: #c9922a;
+  --color-gold-deep: #9e7718;
 
-  --color-verdict-yes: #56b880;
-  --color-verdict-warn: #d8a02b;
-  --color-verdict-no: #e06a5a;
-  --color-verdict-cool: #7fa6e8;
+  --color-verdict-yes: #2dd4bf;
+  --color-verdict-warn: #f59e0b;
+  --color-verdict-no: #ef4444;
+  --color-verdict-cool: #38bdf8;
 
   --font-sans: var(--font-kalki-sans), 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-kalki-display), 'Space Grotesk', ui-sans-serif, sans-serif;
+  --color-whatsapp: #25d366;
+  --color-emailc: #a78bfa;
   --font-mono: var(--font-kalki-mono), ui-monospace, 'SFMono-Regular', monospace;
 
   --text-2xs: 0.6875rem;
@@ -259,3 +262,24 @@
 @media (prefers-reduced-motion: reduce) {
   .kk-live-dot::after { animation: none; }
 }
+
+
+/* ---- ASTRADESK Space Black utilities (design.md §03-04) ---- */
+@property --beam-angle { syntax: '<angle>'; initial-value: 0deg; inherits: false; }
+@keyframes kk-beam-spin { to { --beam-angle: 360deg; } }
+.kk-display { font-family: var(--font-display); letter-spacing: -0.03em; }
+.kk-wordmark { font-family: var(--font-display); letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700; }
+.kk-glass { background: rgba(12, 18, 36, 0.78); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.kk-beam { position: relative; }
+.kk-beam::before {
+  content: ''; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: conic-gradient(from var(--beam-angle), transparent 0 70%, #e5b84b 85%, #f8fafc 90%, #e5b84b 95%, transparent 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: kk-beam-spin 4s linear infinite; opacity: .8;
+}
+.kk-grain::after {
+  content: ''; position: fixed; inset: 0; z-index: 60; pointer-events: none; opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+@media (prefers-reduced-motion: reduce) { .kk-beam::before { animation: none; } }
