@@ -777,6 +777,7 @@ def fanout(name: str) -> Callable[..., Any]:
         return {"ran": name, "orgs": len(results), "results": results}
 
     _tick.__name__ = f"fanout_{name}"
+    _tick.__qualname__ = f"fanout_{name}"
     return _tick
 
 
@@ -804,12 +805,17 @@ def build_cron_jobs(env: Env) -> list[Any]:
         return []
     out: list[Any] = []
     for spec in CRON_SPECS:
-        kwargs: dict[str, Any] = {"minute": spec.minute, "run_at_startup": spec.run_on_startup}
+        job_name = spec.job.split(":", 1)[1]
+        kwargs: dict[str, Any] = {
+            "name": f"fanout_{job_name}",
+            "minute": spec.minute,
+            "run_at_startup": spec.run_on_startup,
+        }
         if spec.hour is not None:
             kwargs["hour"] = spec.hour
         if spec.day_of_month is not None:
             kwargs["day"] = spec.day_of_month
-        out.append(cron(fanout(spec.job.split(":", 1)[1]), **kwargs))
+        out.append(cron(fanout(job_name), **kwargs))
     return out
 
 
