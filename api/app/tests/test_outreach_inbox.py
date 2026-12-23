@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 from unittest import mock
 
@@ -28,8 +29,8 @@ from starlette.testclient import TestClient
 
 from app.core.audit import AuditEntry, AuditWriter
 from app.core.config import Settings
-from app.core.db import derive_org8, to_epoch
-from app.core.errors import ApiError
+from app.core.db import DbUnavailable, derive_org8, to_epoch
+from app.core.errors import ApiError, ErrorCode
 from app.core.ratelimit import Bucket, RateLimiter
 from app.core.security import TokenService, new_id
 from app.core.tenancy import Tenancy
@@ -39,6 +40,8 @@ from app.schemas.messaging import (BindingWriteIn, ConversationPatchIn, Outreach
 from app.services.messaging_store import (REPLY_OPERATION, SEND_OPERATION, SEND_PATH, LocalClock,
                                           decode_cursor, encode_cursor, grant_digest, render_body,
                                           reply_grant_body, send_grant_body)
+from app.services.tenant_store import (_TAP_STATUS, _decode_job_cursor, _encode_job_cursor,
+                                       _row_enrichment_job, _row_tap)
 
 ORG_A = "aaaaaaaa-0000-4000-8000-00000000000a"
 ORG_B = "bbbbbbbb-0000-4000-8000-00000000000b"
@@ -65,6 +68,7 @@ class FakeControl:
         self.users: dict[str, dict[str, Any]] = {}
         self.orgs: dict[str, dict[str, Any]] = {}
         self.settings: dict[str, dict[str, Any]] = {}
+        self.branding: dict[str, dict[str, Any]] = {}
         self.members: dict[str, list[dict[str, Any]]] = {}
         self.credentials: list[dict[str, Any]] = []
         self.audit: list[dict[str, Any]] = []
@@ -93,6 +97,15 @@ class FakeControl:
 
     async def get_settings(self, org8: str) -> dict[str, Any] | None:
         return dict(self.settings.get(org8) or {})
+
+    async def get_brand(self, org8: str) -> dict[str, Any] | None:
+        row = self.branding.get(org8)
+        return dict(row) if row else None
+
+    async def put_brand(self, org8: str, values: dict[str, Any], at: Any = None) -> dict[str, Any]:
+        row = {**self.branding.get(org8, {}), **values, "org8": org8}
+        self.branding[org8] = row
+        return dict(row)
 
     async def list_members(self, org_id: str) -> list[dict[str, Any]]:
         return [dict(m) for m in self.members.get(org_id, [])]
@@ -169,6 +182,8 @@ class FakeTenant:
         self.hour_count = 0
         self.taps: dict[str, dict[str, Any]] = {}
         self.outbox: list[dict[str, Any]] = []
+        self.activity: dict[str, dict[str, int]] = {}
+        self.jobs: list[dict[str, Any]] = []
         self.statements: list[tuple[str, str, tuple[Any, ...]]] = []
 
     # -- Db ----------------------------------------------------------------------------
@@ -324,7 +339,8 @@ class FakeTenant:
         return dict(stored)
 
     async def get_tap(self, tap_id: str) -> dict[str, Any] | None:
-        return dict(self.taps[tap_id]) if tap_id in self.taps else None
+        row = self.taps.get(tap_id)
+        return _row_tap(dict(row)) if row is not None else None
 
     async def claim_tap(self, tap_id: str, claim_token: str = "") -> bool:
         row = self.taps.get(tap_id)
@@ -333,6 +349,45 @@ class FakeTenant:
         row["status"] = "consumed"
         row["consumed_at"] = NOW
         return True
+
+    async def list_taps(self, status: str | None, limit: int) -> list[dict[str, Any]]:
+        wanted = _TAP_STATUS.get(str(status), str(status)) if status else None
+        rows = sorted(self.taps.values(), key=lambda r: (to_epoch(r.get("staged_at")), str(r["id"])),
+                      reverse=True)
+        return [_row_tap(dict(r)) for r in rows if wanted is None or r.get("status") == wanted][:limit]
+
+    async def set_tap(self, tap_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        row = self.taps.get(tap_id)
+        if row is None:
+            return None
+        from_status = _TAP_STATUS.get(str(patch.get("from_status") or "staged"), "staged")
+        if row.get("status") != from_status:
+            return None
+        row.update(status=_TAP_STATUS.get(str(patch.get("status")), str(patch.get("status"))),
+                   approved_by=patch.get("decided_by"), capability_hash=patch.get("capability_hash"),
+                   expires_at=patch.get("expires_at"))
+        return _row_tap(dict(row))
+
+    async def ops_counters(self, since: datetime) -> list[dict[str, Any]]:
+        floor = since.date().isoformat()
+        return [{"day": day, **values} for day, values in sorted(self.activity.items()) if day >= floor]
+
+    async def pending_approvals(self) -> int:
+        return sum(1 for row in self.taps.values() if row.get("status") == "staged")
+
+    async def list_enrichment_jobs(self, limit: int, cursor: str | None = None
+                                   ) -> tuple[list[dict[str, Any]], str | None]:
+        key = None
+        if cursor:
+            key = _decode_job_cursor(cursor)
+            if key is None:
+                raise ApiError(422, ErrorCode.INVALID_BODY, "cursor is not one this endpoint issued.")
+        rows = sorted(self.jobs, key=lambda r: (r["created_at"], str(r["id"])), reverse=True)
+        if key is not None:
+            rows = [r for r in rows if (r["created_at"], str(r["id"])) < key]
+        page = rows[:limit]
+        next_cursor = _encode_job_cursor(page[-1]) if len(rows) > limit and page else None
+        return [_row_enrichment_job(r) for r in page], next_cursor
 
     # -- test helpers ----------------------------------------------------------------
 
@@ -931,3 +986,151 @@ def test_render_and_digest_are_deterministic_across_key_order() -> None:
              "template_name": TEMPLATE, "entity_id": "e1"}
     assert grant_digest(left) == grant_digest(right)
     assert grant_digest(left) != grant_digest({**left, "variables": ["Sita"]})
+
+
+# --------------------------------------------------------------------------------------
+# taps / enrichment queue / ops counters / branding
+# --------------------------------------------------------------------------------------
+
+
+def _utc(epoch: int) -> datetime:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).replace(tzinfo=None)
+
+
+def _ist_today() -> str:
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+
+
+def _seed_tap(h: Harness, org_id: str, tap_id: str, *, status: str = "staged",
+              staged_at: int = NOW, operation: str = "email.send") -> dict[str, Any]:
+    row = {"id": tap_id, "org_id": org_id, "operation": operation, "method": "POST",
+           "path": "/api/v1/outreach/send", "body_sha256": hashlib.sha256(tap_id.encode()).hexdigest(),
+           "capability_hash": None, "staged_at": _utc(staged_at), "expires_at": _utc(staged_at + 600),
+           "consumed_at": None, "rejected_at": None, "approved_by": None, "status": status,
+           "recipient_preview": "Ravi · 3210", "entity_id": None, "campaign_id": None,
+           "result_ref": None, "reject_reason": None}
+    h.repo(org_id).taps[tap_id] = row
+    return row
+
+
+def _seed_job(h: Harness, org_id: str, job_id: str, *, created_at: int, hop: int = 2) -> None:
+    h.repo(org_id).jobs.append({
+        "id": job_id, "org_id": org_id, "entity_id": f"ent_{job_id}", "status": "running",
+        "ram_peak_mb": 128, "hop": hop, "started_at": _utc(created_at), "finished_at": None,
+        "error_text": None, "created_at": _utc(created_at)})
+
+
+def test_the_four_console_reads_require_a_session(h: Harness) -> None:
+    for path in ("/api/v1/org/brand", "/api/v1/taps", "/api/v1/ops/counters", "/api/v1/enrich/jobs"):
+        response = h.client.get(path)
+        assert response.status_code == 401, (path, response.text)
+        assert response.json()["error"]["code"] in {"unauthenticated", "session_expired"}
+
+
+def test_an_unopenable_tenant_database_is_a_503_not_a_500(h: Harness) -> None:
+    async def refuse(org_id: str, org8: str) -> Any:
+        raise DbUnavailable(f"tenant pool {org8}")
+
+    h.access.repo = refuse  # type: ignore[method-assign]
+    response = h.call("GET", "/api/v1/taps", h.who_a)
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "service_unavailable"
+
+
+def test_brand_reads_the_control_row_and_stays_inside_the_org(h: Harness) -> None:
+    h.control.branding[h.who_a["org8"]] = {"org8": h.who_a["org8"], "name": "Acme",
+                                           "accent": "#112233", "wordmark": "AC",
+                                           "logo_data_url": None}
+    mine = h.call("GET", "/api/v1/org/brand", h.who_a)
+    assert mine.status_code == 200, mine.text
+    assert mine.json()["name"] == "Acme" and mine.json()["accent"] == "#112233"
+    # B has no branding row: the store's absence is the router's 409, never A's row.
+    assert h.call("GET", "/api/v1/org/brand", h.who_b).status_code == 409
+
+    saved = h.call("PUT", "/api/v1/org/brand", h.who_a,
+                   json_body={"name": "Acme Two", "accent": "#445566", "wordmark": "A2",
+                              "logo_data_url": ""})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["name"] == "Acme Two" and saved.json()["accent"] == "#445566"
+    assert h.call("PUT", "/api/v1/org/brand", h.viewer_b,
+                  json_body={"name": "Nope", "accent": "", "wordmark": "",
+                             "logo_data_url": ""}).status_code == 403
+
+
+def test_tap_list_is_org_scoped_and_speaks_the_ddl_status(h: Harness) -> None:
+    _seed_tap(h, ORG_A, "tap_a1")
+    _seed_tap(h, ORG_B, "tap_b1")
+    mine = h.call("GET", "/api/v1/taps", h.who_a)
+    assert mine.status_code == 200, mine.text
+    assert [tap["id"] for tap in mine.json()] == ["tap_a1"]
+    assert mine.json()[0]["status"] == "staged"
+    assert [tap["id"] for tap in h.call("GET", "/api/v1/taps", h.who_b).json()] == ["tap_b1"]
+
+    # `pending` is an alias the query accepts; the answer never echoes it back.
+    alias = h.call("GET", "/api/v1/taps", h.who_a, params={"status": "pending"})
+    assert [tap["id"] for tap in alias.json()] == ["tap_a1"]
+    assert h.call("GET", "/api/v1/taps", h.who_a, params={"status": "bogus"}).status_code == 422
+    assert h.call("GET", "/api/v1/taps", h.who_a, params={"limit": 0}).status_code == 422
+
+
+def test_a_staged_tap_is_decidable_and_a_second_decision_is_a_conflict(h: Harness) -> None:
+    _seed_tap(h, ORG_A, "tap_a1")
+    first = h.call("POST", "/api/v1/taps/tap_a1/approve", h.who_a, json_body={"reason": "looks right"})
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "approved"
+    second = h.call("POST", "/api/v1/taps/tap_a1/approve", h.who_a, json_body={"reason": "again"})
+    assert second.status_code == 409, second.text
+    assert h.repo(ORG_A).taps["tap_a1"]["status"] == "approved"
+
+
+def test_enrich_jobs_are_org_scoped_and_page_by_keyset(h: Harness) -> None:
+    for index in range(3):
+        _seed_job(h, ORG_A, f"job_a{index}", created_at=NOW - index)
+    _seed_job(h, ORG_B, "job_b0", created_at=NOW, hop=1)
+
+    first = h.call("GET", "/api/v1/enrich/jobs", h.who_a, params={"limit": 2})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert [row["job_id"] for row in page["items"]] == ["job_a0", "job_a1"]
+    assert page["items"][0]["stage"] == 1
+    assert page["next_cursor"]
+
+    second = h.call("GET", "/api/v1/enrich/jobs", h.who_a,
+                    params={"limit": 2, "cursor": page["next_cursor"]})
+    assert [row["job_id"] for row in second.json()["items"]] == ["job_a2"]
+    assert second.json()["next_cursor"] is None
+    assert [row["job_id"] for row in h.call("GET", "/api/v1/enrich/jobs", h.who_b).json()["items"]] == ["job_b0"]
+
+    assert h.call("GET", "/api/v1/enrich/jobs", h.who_a, params={"cursor": "garbage"}).status_code == 422
+    assert h.call("GET", "/api/v1/enrich/jobs", h.who_a, params={"limit": 51}).status_code == 422
+
+
+def test_ops_counters_fill_the_window_and_keep_the_snapshot_out_of_totals(h: Harness) -> None:
+    today = _ist_today()
+    yesterday = (datetime.fromisoformat(today) - timedelta(days=1)).date().isoformat()
+    h.repo(ORG_A).activity = {
+        today: {"leads": 4, "consumers_found": 4, "sent": 3, "replies": 2, "hot": 1,
+                "enriched": 2, "verified": 1, "taps_staged": 2, "taps_approved": 1, "crm_written": 1},
+        yesterday: {"leads": 1, "consumers_found": 1, "sent": 1},
+    }
+    _seed_tap(h, ORG_A, "tap_waiting")
+
+    response = h.call("GET", "/api/v1/ops/counters", h.who_a, params={"days": 2})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["day"] for item in body["items"]] == [today, yesterday]
+    assert body["items"][0]["leads"] == 4 and body["items"][0]["consumers_found"] == 4
+    assert body["items"][0]["replies"] == 2 and body["items"][0]["hot"] == 1
+    assert body["items"][0]["approvals_pending"] == 1
+    assert body["items"][1]["leads"] == 1 and body["items"][1]["sent"] == 1
+    assert body["items"][1]["approvals_pending"] == 1  # snapshot, repeated for a one-row renderer
+    assert body["totals"]["leads"] == 5 and body["totals"]["approvals_pending"] == 1
+    assert body["days"] == 2
+
+    # B has no rows, but the window is still complete and every number is zero.
+    other = h.call("GET", "/api/v1/ops/counters", h.who_b, params={"days": 2}).json()
+    assert [item["day"] for item in other["items"]] == [today, yesterday]
+    assert all(item["leads"] == 0 and item["approvals_pending"] == 0 for item in other["items"])
+    for bad in ({"days": 0}, {"days": 32}):
+        assert h.call("GET", "/api/v1/ops/counters", h.who_a, params=bad).status_code == 422
+

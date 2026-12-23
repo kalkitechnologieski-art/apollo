@@ -27,7 +27,16 @@ const passwordSchema = z
 
 export default function ResetPage() {
   return (
-    <Suspense fallback={<p className="text-sm text-muted">Loading the reset screen.</p>}>
+    <Suspense
+      fallback={
+        <div role="status" className="space-y-4">
+          <span className="kk-skeleton block h-6 w-2/3" />
+          <span className="kk-skeleton block h-4 w-full" />
+          <span className="kk-skeleton block h-9 w-full" />
+          <span className="kk-skeleton block h-10 w-full" />
+        </div>
+      }
+    >
       <ResetFlow />
     </Suspense>
   );
@@ -54,7 +63,11 @@ function ResetFlow() {
     return (
       <div className="space-y-5">
         <header>
-          <h1 className="text-xl text-parchment">Choose a new password</h1>
+          <p className="kk-label mb-2 flex items-center gap-2">
+            <span aria-hidden className="h-px w-6 bg-silver-500/60" />
+            Password reset
+          </p>
+          <h1 className="text-xl tracking-[-0.01em] text-parchment">Choose a new password</h1>
           <p className="mt-1 text-sm text-muted">
             This link works once. Setting a new password signs out every other session you have.
           </p>
@@ -62,7 +75,11 @@ function ResetFlow() {
 
         {changed ? (
           <p role="status" className="text-sm text-verdict-yes">
-            Password changed. <a href="/login" className="text-gold-500 underline underline-offset-2">Sign in</a> with the new one.
+            Password changed.{' '}
+            <a href="/login" className="ux3-link text-silver-300 hover:text-silver-100">
+              Sign in
+            </a>{' '}
+            with the new one.
           </p>
         ) : (
           <form
@@ -105,7 +122,11 @@ function ResetFlow() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-xl text-parchment">Reset your password</h1>
+        <p className="kk-label mb-2 flex items-center gap-2">
+          <span aria-hidden className="h-px w-6 bg-silver-500/60" />
+          Account recovery
+        </p>
+        <h1 className="text-xl tracking-[-0.01em] text-parchment">Reset your password</h1>
         <p className="mt-1 text-sm text-muted">
           We email a single-use link. If the address is not on a seat you get the same message — that is
           deliberate, so nobody can probe who has an account.
@@ -177,7 +198,10 @@ function ResetFlow() {
       </form>
 
       <p className="text-xs text-muted">
-        Remembered it? <a href="/login" className="text-gold-500 underline underline-offset-2">Back to sign in</a>
+        Remembered it?{' '}
+        <a href="/login" className="ux3-link text-silver-300 hover:text-silver-100">
+          Back to sign in
+        </a>
       </p>
       <Button variant="ghost" size="xs" onClick={() => void requestForm.reset()}>
         Clear the form

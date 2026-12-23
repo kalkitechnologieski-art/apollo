@@ -102,7 +102,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="ux-overlay fixed inset-0 z-[70] bg-obsidian-950/80 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="ux-overlay fixed inset-0 z-[70] bg-obsidian-950/72 backdrop-blur-[6px]" />
         <Dialog.Content
           aria-describedby={undefined}
           onKeyDown={(event) => {
@@ -118,7 +118,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               if (item) void activate(item);
             }
           }}
-          className="kk-panel ux-palette fixed left-1/2 top-[14dvh] z-[71] w-[min(38rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden p-0"
+          className="kk-panel ux-palette fixed left-1/2 top-[14dvh] z-[71] w-[min(38rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden p-0 shadow-[var(--shadow-pop)]"
         >
           <Dialog.Title className="sr-only">Command palette</Dialog.Title>
           <div className="flex items-center gap-2 border-b kk-hairline px-3.5 py-2.5">
@@ -160,7 +160,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                     onClick={() => void activate(item)}
                     className={
                       i === index
-                        ? 'flex w-full items-center gap-3 rounded-[var(--radius-sm)] bg-obsidian-800 px-2.5 py-2 text-left'
+                        ? 'flex w-full items-center gap-3 rounded-[var(--radius-sm)] bg-obsidian-800 px-2.5 py-2 text-left shadow-[inset_0_0_0_1px_rgb(205_212_223/0.1)]'
                         : 'flex w-full items-center gap-3 rounded-[var(--radius-sm)] px-2.5 py-2 text-left hover:bg-obsidian-800'
                     }
                   >
@@ -172,7 +172,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                     {blocked ? (
                       <span className="text-2xs text-verdict-warn">role cannot</span>
                     ) : i === index ? (
-                      <CornerDownLeft className="size-3.5 shrink-0 text-gold-500" aria-hidden />
+                      <CornerDownLeft className="size-3.5 shrink-0 text-silver-300" aria-hidden />
                     ) : null}
                   </button>
                 );

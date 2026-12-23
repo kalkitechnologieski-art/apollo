@@ -31,7 +31,7 @@ export function ToastHost() {
         <article
           key={toast.id}
           className={clsx(
-            'kk-panel ux-toast pointer-events-auto border bg-obsidian-850/97 px-3.5 py-3 backdrop-blur-sm',
+            'kk-panel ux-toast pointer-events-auto border bg-obsidian-850/95 px-3.5 py-3 shadow-[var(--shadow-pop)] backdrop-blur-xl',
             TONE_STYLE[toast.tone],
           )}
         >

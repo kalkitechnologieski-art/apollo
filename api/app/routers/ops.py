@@ -19,15 +19,17 @@ later. Two properties are enforced here, and the contract test keeps them enforc
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.core.errors import REQUEST_ID_STATE
-from app.deps import PROFILE_PUBLIC, profile, services_of
-from app.schemas.ops import HealthOut
+from app.deps import (PROFILE_PUBLIC, PROFILE_SESSION_READ, profile, services_of, tenant_repo)
+from app.schemas.ops import HealthOut, OpsCounterDay, OpsCountersOut
 from app.services.bootstrap import probe
+from app.services.ports import TenantRepo
 
 router = APIRouter(prefix="/ops", tags=["ops"])
 
@@ -68,6 +70,41 @@ async def health(request: Request) -> Any:
     # Same object, different verdict: an operator reading the response sees which side is missing, and
     # the orchestrator sees the non-200. FastAPI passes a raw Response straight through.
     return JSONResponse(status_code=503, content=body.model_dump())
+
+
+#: The send window, the counter rows and the operator's reading of "today" are IST. A fixed offset
+#: is deliberate: India has no DST, and a tz database lookup in a request path is a dependency on a
+#: file that may be absent from a slim image.
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+@router.get("/counters", response_model=OpsCountersOut, openapi_extra=profile(PROFILE_SESSION_READ))
+async def counters(request: Request, repo: TenantRepo = Depends(tenant_repo),
+                   days: int = Query(default=1, ge=1, le=31)) -> OpsCountersOut:
+    """The console's daily funnel, for the last `days` IST days (newest first).
+
+    `approvals_pending` is a snapshot of the live queue, repeated on every day row because a client
+    that renders only `items[0]` must still see it; it is deliberately excluded from `totals`, where
+    a sum of daily snapshots would be a number nobody could act on.
+    """
+    today = datetime.now(IST).date()
+    first = today - timedelta(days=days - 1)
+    since = datetime.combine(first, datetime.min.time(), tzinfo=IST).astimezone(timezone.utc).replace(tzinfo=None)
+    stored = {str(row.get("day")): row for row in await repo.ops_counters(since)}
+    pending = await repo.pending_approvals()
+    items: list[OpsCounterDay] = []
+    for offset in range(days):
+        day = (today - timedelta(days=offset)).isoformat()
+        row = {key: value for key, value in (stored.get(day) or {}).items() if key != "day"}
+        items.append(OpsCounterDay(day=day, approvals_pending=pending, **row))
+    totals: dict[str, int] = {}
+    for item in items:
+        for name, value in item.model_dump().items():
+            if name in ("day", "approvals_pending"):
+                continue
+            totals[name] = totals.get(name, 0) + int(value)
+    totals["approvals_pending"] = pending
+    return OpsCountersOut(items=items, totals=totals, days=days, generated_at=int(time.time()))
 
 
 def _state(started: bool, serviceable: bool) -> str:

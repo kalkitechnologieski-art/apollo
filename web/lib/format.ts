@@ -65,6 +65,20 @@ export function countdownLabel(seconds: number): string {
   return `${seconds} s left`;
 }
 
+/** A span of seconds as short copy: 90 -> "1m 30s", 3700 -> "1h 1m". Missing reads as a dash. */
+export function duration(totalSeconds: number | null | undefined): string {
+  if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds) || totalSeconds < 0) {
+    return '—';
+  }
+  const s = Math.floor(totalSeconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
 export function initials(name: string): string {
   return name
     .split(/\s+/)

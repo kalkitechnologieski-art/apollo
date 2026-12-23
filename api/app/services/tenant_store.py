@@ -20,6 +20,7 @@ Two conventions the DDL imposes and this file obeys everywhere:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import time
@@ -137,10 +138,44 @@ COUNTER_UPSERT = "INSERT INTO daily_counters (org_id, counter_date, channel, sen
                  "VALUES (%s, %s, %s, %s, 0, %s, %s) ON DUPLICATE KEY UPDATE sent = sent + VALUES(sent), " \
                  "cap = VALUES(cap), last_at = VALUES(last_at)"
 
+# The console's daily funnel, one table per statement (the drift gate reconciles a select list
+# against exactly one relation). Every stored timestamp is naive UTC, so an IST day is the
+# timestamp shifted by 330 minutes before DATE(); `daily_counters.counter_date` is already an IST
+# date and must not be shifted a second time. `expires_at` is the approval clock for an approved
+# tap: the capability is minted with a 60 s life, so the row's expiry is its approval time plus
+# one minute. `verified` reads `osint_identifiers.verified`; that table has no verified_at, so the
+# identifier's first sighting is the only timestamp an honest daily count can use.
+ACTIVITY_LEADS = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM osint_entities " \
+                 "WHERE org_id = %s AND first_seen_at >= %s GROUP BY d"
+ACTIVITY_HOT = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM osint_entities " \
+               "WHERE org_id = %s AND first_seen_at >= %s AND entity_role = 'consumer' " \
+               "AND consumer_score >= 70 GROUP BY d"
+ACTIVITY_ENRICHED = "SELECT DATE(finished_at + INTERVAL 330 MINUTE) AS d, COUNT(DISTINCT entity_id) AS n " \
+                    "FROM enrichment_jobs WHERE org_id = %s AND finished_at >= %s AND status = 'done' GROUP BY d"
+ACTIVITY_VERIFIED = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(DISTINCT entity_id) AS n " \
+                    "FROM osint_identifiers WHERE org_id = %s AND first_seen_at >= %s AND verified = 1 GROUP BY d"
+ACTIVITY_TAPS_STAGED = "SELECT DATE(staged_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM taps " \
+                       "WHERE org_id = %s AND staged_at >= %s GROUP BY d"
+ACTIVITY_TAPS_APPROVED = "SELECT DATE(expires_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM taps " \
+                        "WHERE org_id = %s AND expires_at >= %s AND approved_by IS NOT NULL GROUP BY d"
+ACTIVITY_SENT = "SELECT counter_date AS d, SUM(sent) AS n FROM daily_counters " \
+                "WHERE org_id = %s AND counter_date >= %s GROUP BY counter_date"
+ACTIVITY_CRM = "SELECT DATE(synced_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM crm_mirror " \
+               "WHERE org_id = %s AND synced_at >= %s GROUP BY d"
+ACTIVITY_REPLIES = "SELECT DATE(occurred_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM message_events " \
+                   "WHERE org_id = %s AND occurred_at >= %s AND event_type = 'received' GROUP BY d"
+APPROVALS_PENDING = "SELECT COUNT(*) AS n FROM taps WHERE org_id = %s AND status = 'staged'"
+
 # `enrichment_jobs` has no `detail` and no `updated_at`; `result_ref` is the JSON the worker leaves
 # behind and `finished_at` is the terminal timestamp the CHECKs require alongside a terminal status.
 JOB_SELECT = "SELECT id, entity_id, job_kind, status, ram_peak_mb, attempt, max_attempts, started_at, finished_at, " \
              "error_code, error_text, result_ref, created_at FROM enrichment_jobs WHERE org_id = %s AND id = %s"
+# Keyset, never OFFSET: a worker finishing a job between two pages would shift every later row and
+# the console would show one job twice and skip another. `(created_at, id)` is the total order and
+# the cursor carries both, so a page boundary is a row, not an index.
+JOB_LIST = "SELECT id, entity_id, status, ram_peak_mb, hop, started_at, finished_at, error_text, created_at " \
+           "FROM enrichment_jobs WHERE org_id = %s AND (%s IS NULL OR (created_at, id) < (%s, %s)) " \
+           "ORDER BY created_at DESC, id DESC LIMIT %s"
 MIRROR_INSERT = "INSERT INTO crm_mirror (id, org_id, entity_type, external_id, entity_id, content_hash, payload, " \
                 "direction, synced_at, stale, conflict) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 ENTITY_UPDATE = "UPDATE osint_entities SET {sets} WHERE org_id = %s AND id = %s"
@@ -579,6 +614,41 @@ class TenantStore:
                                                 max(1, min(100, int(cap))), utcnow()))
         return await self.counters(day)
 
+    async def ops_counters(self, since: datetime) -> list[dict[str, Any]]:
+        """Per-IST-day funnel rows, only for days that have a fact.
+
+        The console fills the empty days; this method's honesty is that it never invents one. Every
+        statement is org-scoped, and the two names for the same number (`leads`/`consumers_found`)
+        are written together here so a change cannot make them disagree.
+        """
+        days: dict[str, dict[str, int]] = {}
+
+        def add(rows: list[dict[str, Any]], key: str, alias: str | None = None) -> None:
+            for row in rows:
+                day = _day_key(row.get("d"))
+                if not day:
+                    continue
+                bucket = days.setdefault(day, {})
+                value = int(row.get("n") or 0)
+                bucket[key] = bucket.get(key, 0) + value
+                if alias:
+                    bucket[alias] = bucket.get(alias, 0) + value
+
+        add(await self._db.fetch(ACTIVITY_LEADS, (self.org_id, since)), "leads", alias="consumers_found")
+        add(await self._db.fetch(ACTIVITY_HOT, (self.org_id, since)), "hot")
+        add(await self._db.fetch(ACTIVITY_ENRICHED, (self.org_id, since)), "enriched")
+        add(await self._db.fetch(ACTIVITY_VERIFIED, (self.org_id, since)), "verified")
+        add(await self._db.fetch(ACTIVITY_TAPS_STAGED, (self.org_id, since)), "taps_staged")
+        add(await self._db.fetch(ACTIVITY_TAPS_APPROVED, (self.org_id, since)), "taps_approved")
+        add(await self._db.fetch(ACTIVITY_SENT, (self.org_id, since.date())), "sent")
+        add(await self._db.fetch(ACTIVITY_CRM, (self.org_id, since)), "crm_written")
+        add(await self._db.fetch(ACTIVITY_REPLIES, (self.org_id, since)), "replies")
+        return [{"day": day, **values} for day, values in sorted(days.items())]
+
+    async def pending_approvals(self) -> int:
+        row = await self._db.fetch_one(APPROVALS_PENDING, (self.org_id,))
+        return int((row or {}).get("n") or 0)
+
     # -- jobs / mirror -------------------------------------------------------------------------------
 
     async def get_enrichment_job(self, job_id: str) -> dict[str, Any] | None:
@@ -604,6 +674,26 @@ class TenantStore:
             "created_at": to_epoch(out.get("created_at")),
             "updated_at": to_epoch(out.get("finished_at") or out.get("created_at")),
         }
+
+    async def list_enrichment_jobs(self, limit: int, cursor: str | None = None
+                                   ) -> tuple[list[dict[str, Any]], str | None]:
+        """One keyset page of this org's jobs, newest first.
+
+        A cursor this endpoint did not issue is a 422, never a silently-ignored start: the console
+        polls with the last cursor it saw, and replaying page one forever would look like a queue
+        that never drains.
+        """
+        key = None
+        if cursor:
+            key = _decode_job_cursor(cursor)
+            if key is None:
+                raise ApiError(422, ErrorCode.INVALID_BODY, "cursor is not one this endpoint issued.")
+        rows = await self._db.fetch(JOB_LIST, (self.org_id, key[0] if key else None,
+                                              key[0] if key else None, key[1] if key else None,
+                                              int(limit) + 1))
+        page = rows[:int(limit)]
+        next_cursor = _encode_job_cursor(page[-1]) if len(rows) > int(limit) and page else None
+        return [_row_enrichment_job(r) for r in page], next_cursor
 
     async def record_crm_mirror(self, row: dict[str, Any]) -> bool:
         payload = json.dumps(row.get("payload") or {}, separators=(",", ":"), default=str)
@@ -979,7 +1069,13 @@ def _row_session(row: dict[str, Any] | None) -> dict[str, Any]:
 
 def _row_tap(row: dict[str, Any] | None) -> dict[str, Any]:
     """The wire keeps `action`/`lane`/`body_hash`; the DDL has `operation`/`body_sha256` and no
-    lane, body, size, note or requester column at all (SCHEMA GAPS in the report)."""
+    lane, body, size, note or requester column at all (SCHEMA GAPS in the report).
+
+    `status` is passed through unchanged on purpose: the DDL's `chk_tap_status` vocabulary
+    (`staged|approved|consumed|expired|rejected`) is the wire vocabulary `TapOut` declares, and
+    every other lane in the codebase compares a tap row against those words. The `pending` alias
+    exists only on the *query parameter* of the list route, where `_TAP_STATUS` maps it.
+    """
     if row is None:
         return None  # type: ignore[return-value]
     out = dict(row)
@@ -997,6 +1093,63 @@ def _row_tap(row: dict[str, Any] | None) -> dict[str, Any]:
     for column in ("expires_at", "consumed_at", "rejected_at"):
         out[column] = to_epoch(out.get(column))
     return out
+
+
+def _row_enrichment_job(row: dict[str, Any]) -> dict[str, Any]:
+    """`enrichment_jobs` -> the console row. `hop` is 1-based in the DDL and `EnrichmentStage` is
+    0-based on the wire, so the ladder position is `hop - 1`, clamped to the four stages the
+    console types."""
+    return {
+        "job_id": str(row.get("id") or ""),
+        "entity_id": (str(row["entity_id"]) if row.get("entity_id") else None),
+        "status": str(row.get("status") or "queued"),
+        "stage": max(0, min(4, int(row.get("hop") or 1) - 1)),
+        "ram_peak_mb": (int(row["ram_peak_mb"]) if row.get("ram_peak_mb") is not None else None),
+        "started_at": to_epoch(row.get("started_at")),
+        "finished_at": to_epoch(row.get("finished_at")),
+        "error": (str(row["error_text"])[:280] if row.get("error_text") else None),
+    }
+
+
+def _encode_job_cursor(row: dict[str, Any]) -> str:
+    """Opaque keyset cursor: millisecond timestamp + id, because a second-resolution cursor
+    would skip every row in the same second that sorts after the page boundary."""
+    stamp = _to_ms(row.get("created_at"))
+    return base64.urlsafe_b64encode(f"{stamp}:{row.get('id')}".encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _decode_job_cursor(cursor: str) -> tuple[datetime, str] | None:
+    """Total: a malformed cursor is None (the caller answers 422), never an exception."""
+    text = str(cursor or "")
+    if not text or len(text) > 120:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("ascii")
+        stamp, sep, job_id = raw.partition(":")
+        if not sep or not job_id or len(job_id) > 64:
+            return None
+        moment = epoch_to_dt(int(stamp))
+        return (moment, job_id) if moment is not None else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _to_ms(value: Any) -> int:
+    """Row timestamp -> epoch milliseconds without the second truncation `to_epoch` does."""
+    if isinstance(value, datetime):
+        moment = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return int(moment.timestamp() * 1000)
+    return to_epoch(value) * 1000
+
+
+def _day_key(value: Any) -> str:
+    """A grouped DATE() value -> `YYYY-MM-DD`, or "" for a row with no day."""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value or "")
+    return text[:10] if len(text) >= 10 else ""
 
 
 def _row_pack(row: dict[str, Any] | None) -> dict[str, Any]:

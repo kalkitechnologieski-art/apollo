@@ -1,43 +1,59 @@
 @import 'tailwindcss';
 
 /*
-  Obsidian Navy / Imperial Gold. Measured against WCAG relative luminance so the
-  claims in the UI are real:
+  SPACE BLACK + SILVER. The canvas is the void; chrome is machined silver; gold is
+  kept only as a restrained signal accent (approvals, brand mark). Every ratio
+  below was measured from the hex values with the WCAG relative-luminance
+  formula, not copied forward:
 
-    gold-500 #C9A227 on obsidian-900 #0B132B  7.6:1   AA normal text, AAA large
-    gold-500 #C9A227 on obsidian-850 #0E1834  7.2:1   AA normal text
-    gold-500 #C9A227 on obsidian-800 #121F42  6.7:1   AA normal text
-    parchment #E8EDF8 on obsidian-900        15.7:1
-    muted #96A3C4 on obsidian-850             6.9:1   (11px labels are safe)
-    success #56B880 on obsidian-900           7.5:1
-    warning #D8A02B on obsidian-900           6.5:1
-    danger  #E06A5A on obsidian-900           5.6:1   AA normal, not used below 12px
-    gold-deep #8A6F1B on obsidian-900         3.8:1   FAILS for text — borders and
-                                                      filled chips only, never a
-                                                      foreground colour at any size.
+    parchment #F5F7FA on obsidian-900 #05080F  18.7:1   AAA normal text
+    parchment #F5F7FA on obsidian-850 #090D16  18.1:1   AAA normal text
+    parchment-dim #C8CFDA on obsidian-850     12.4:1   AAA normal text
+    muted #8A93A6 on obsidian-850              6.3:1   AA normal (11px labels are safe)
+    faint #757F92 on obsidian-850              4.8:1   AA normal, the smallest hint text
+    silver-300 #CDD4DF on obsidian-850        13.0:1   focus ring / active chrome
+    gold-500 #C7AC6B on obsidian-850           8.8:1   accent text
+    gold-600 #9B8148 on obsidian-850           5.2:1   icons and borders, never body copy
+    verdict-yes #56B880 on obsidian-850        7.9:1
+    verdict-warn #D8A02B on obsidian-850       8.3:1
+    verdict-no #E06A5A on obsidian-850         5.9:1   AA normal, not used below 12px
+    verdict-cool #7FA6E8 on obsidian-850       7.9:1
+    silver-200 #E4E9F0 on obsidian-950        16.8:1   primary button ink on silver
 
-  The tight pairing is de-emphasised gold text, not gold itself: anything under
-  13px that must be read uses parchment-dim or muted, gold carries accent and state.
+  Hairlines are not text: they are rgb(245 247 250 / 0.08) over the panel, and
+  every non-text control keeps at least 3:1 against its own surface.
 */
 @theme {
-  --color-obsidian-950: #060c1c;
-  --color-obsidian-900: #0b132b;
-  --color-obsidian-850: #0e1834;
-  --color-obsidian-800: #121f42;
-  --color-obsidian-700: #1b2c56;
-  --color-obsidian-600: #26396a;
+  /* Canvas ramp: deep space, cool and near-black. */
+  --color-obsidian-950: #02040a;
+  --color-obsidian-900: #05080f;
+  --color-obsidian-850: #090d16;
+  --color-obsidian-800: #0e131e;
+  --color-obsidian-700: #1a2130;
+  --color-obsidian-600: #2a3344;
 
-  --color-parchment: #e8edf8;
-  --color-parchment-dim: #c6d0e6;
-  --color-muted: #96a3c4;
-  --color-faint: #6e7c9e;
+  /* Text hierarchy: star, lunar, dust. */
+  --color-parchment: #f5f7fa;
+  --color-parchment-dim: #c8cfda;
+  --color-muted: #8a93a6;
+  --color-faint: #757f92;
 
-  --color-gold-300: #e3ce8a;
-  --color-gold-400: #d9b84a;
-  --color-gold-500: #c9a227;
-  --color-gold-600: #a8851b;
-  --color-gold-deep: #8a6f1b;
+  /* Silver chrome: focus, active state, primary fills. */
+  --color-silver-100: #f2f5f9;
+  --color-silver-200: #e4e9f0;
+  --color-silver-300: #cdd4df;
+  --color-silver-400: #aab3c2;
+  --color-silver-500: #8a93a6;
+  --color-silver-600: #697285;
 
+  /* Restrained signal accent, kept for approval and brand semantics. */
+  --color-gold-300: #eadcb4;
+  --color-gold-400: #dcc690;
+  --color-gold-500: #c7ac6b;
+  --color-gold-600: #9b8148;
+  --color-gold-deep: #6e5b31;
+
+  /* Verdict colours stay semantic and readable on the darker canvas. */
   --color-verdict-yes: #56b880;
   --color-verdict-warn: #d8a02b;
   --color-verdict-no: #e06a5a;
@@ -45,6 +61,7 @@
 
   --font-sans: var(--font-kalki-sans), 'Inter', ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-kalki-mono), ui-monospace, 'SFMono-Regular', monospace;
+  --font-display: var(--font-kalki-display), 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
 
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
@@ -67,16 +84,34 @@
 
   --tracking-label: 0.08em;
 
-  --radius-xs: 3px;
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 10px;
-  --radius-xl: 14px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 9999px;
 
-  --shadow-panel: 0 1px 0 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -18px rgb(0 0 0 / 0.9);
-  --shadow-pop: 0 24px 60px -24px rgb(0 0 0 / 0.95), 0 0 0 1px var(--color-obsidian-700);
+  /* Machined depth: a 1px specular top edge, then a soft cast shadow. */
+  --shadow-panel:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.035),
+    0 1px 2px 0 rgb(0 0 0 / 0.5),
+    0 18px 42px -24px rgb(0 0 0 / 0.9);
+  --shadow-pop:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.04),
+    0 28px 70px -28px rgb(0 0 0 / 0.95),
+    0 0 0 1px rgb(245 247 250 / 0.07);
+  --shadow-glow:
+    0 0 0 1px rgb(205 212 223 / 0.12),
+    0 0 34px -12px rgb(205 212 223 / 0.22);
 
-  --ease-kalki: cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* One motion vocabulary: premium ease-out for entry, spring for state. */
+  --ease-kalki: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+  --dur-4: 520ms;
 
   --animate-shimmer: shimmer 1.6s var(--ease-kalki) infinite;
   --animate-breathe: breathe 2.4s ease-in-out infinite;
@@ -104,13 +139,16 @@
 @layer base {
   html {
     color-scheme: dark;
-    background: var(--color-obsidian-900);
+    background: var(--color-obsidian-950);
   }
 
   body {
+    /* Two restrained light sources: a silver rim from above, a cool haze from
+       below. Fixed so scrolling never repaints the gradient. */
     background:
-      radial-gradient(1100px 620px at 78% -12%, rgb(201 162 39 / 0.06), transparent 62%),
-      linear-gradient(180deg, var(--color-obsidian-900), var(--color-obsidian-950) 68%);
+      radial-gradient(1100px 620px at 80% -12%, rgb(205 212 223 / 0.055), transparent 62%),
+      radial-gradient(900px 560px at 4% 108%, rgb(127 166 232 / 0.035), transparent 58%),
+      linear-gradient(180deg, #070b13, var(--color-obsidian-950) 72%);
     background-attachment: fixed;
     color: var(--color-parchment);
     font-feature-settings: 'cv02', 'cv03', 'ss01';
@@ -121,16 +159,28 @@
     overflow-x: clip;
   }
 
-  /* Focus is contractual: every interactive element gets the same gold ring, and
-     the ring survives :focus-visible-only because pointer users still tab back in. */
+  /* Film grain: one inline SVG turbulence, fixed, never interactive. */
+  .kk-grain::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    opacity: 0.03;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size: 160px 160px;
+  }
+
+  /* Focus is contractual: one silver ring, visible to keyboard users on every
+     interactive element, with a dark offset so it reads on silver fills too. */
   :where(a, button, input, select, textarea, [tabindex]):focus-visible {
-    outline: 2px solid var(--color-gold-400);
+    outline: 2px solid var(--color-silver-300);
     outline-offset: 2px;
     border-radius: var(--radius-xs);
   }
 
   ::selection {
-    background: rgb(201 162 39 / 0.28);
+    background: rgb(205 212 223 / 0.24);
     color: var(--color-parchment);
   }
 
@@ -140,7 +190,7 @@
   }
   ::-webkit-scrollbar-thumb {
     background: var(--color-obsidian-700);
-    border-radius: var(--radius-pill, 9999px);
+    border-radius: var(--radius-pill);
     border: 2px solid transparent;
     background-clip: padding-box;
   }
@@ -171,7 +221,9 @@
 
 @layer components {
   .kk-panel {
-    background: var(--color-obsidian-850);
+    background:
+      linear-gradient(180deg, rgb(255 255 255 / 0.022), transparent 42%),
+      var(--color-obsidian-850);
     border: 1px solid var(--color-obsidian-700);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-panel);
@@ -184,7 +236,7 @@
   }
 
   .kk-hairline {
-    border-color: var(--color-obsidian-700);
+    border-color: rgb(245 247 250 / 0.08);
   }
 
   /* Counts, ids and clocks align: never proportional. */
@@ -260,11 +312,11 @@
   height: 16px;
   padding: 0;
   border-radius: 9999px;
-  background: #C9A227;
-  color: #C9A227;
-  border: 2px solid #0B132B;
+  background: var(--color-gold-500);
+  color: var(--color-gold-500);
+  border: 2px solid var(--color-obsidian-950);
   cursor: pointer;
-  box-shadow: 0 0 10px rgba(201, 162, 39, 0.6);
+  box-shadow: 0 0 10px rgb(199 172 107 / 0.55);
   touch-action: manipulation;
 }
 /* 44px invisible hit area: the visual dot stays small, the finger target does not. */
@@ -284,9 +336,9 @@
   pointer-events: none;
 }
 .kk-live-dot--enter { animation: kalki-dot-drop 420ms var(--ease-kalki); }
-.kk-live-dot--approx { border-style: dashed; border-color: #D8A02B; }
-.kk-live-review { background: #EF4444; color: #EF4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.65); }
-.kk-live-hiring { background: #1B7A78; color: #1B7A78; border-radius: 4px; box-shadow: 0 0 10px rgba(27, 122, 120, 0.65); }
+.kk-live-dot--approx { border-style: dashed; border-color: var(--color-verdict-warn); }
+.kk-live-review { background: var(--color-verdict-no); color: var(--color-verdict-no); box-shadow: 0 0 10px rgb(224 106 90 / 0.6); }
+.kk-live-hiring { background: #3fa9a4; color: #3fa9a4; border-radius: 4px; box-shadow: 0 0 10px rgb(63 169 164 / 0.6); }
 .kk-live-hiring::after { border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) {
   .kk-live-dot::after,
@@ -301,13 +353,13 @@
   height: 44px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-obsidian-600);
-  background: rgb(6 12 28 / 0.86);
+  background: rgb(2 4 10 / 0.84);
   color: var(--color-parchment-dim);
   backdrop-filter: blur(8px);
   transition: border-color 160ms var(--ease-kalki), color 160ms var(--ease-kalki);
 }
-.kk-map-control:hover { border-color: var(--color-gold-600); color: var(--color-gold-300); }
-.kk-map-control:focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 2px; }
+.kk-map-control:hover { border-color: var(--color-silver-500); color: var(--color-parchment); }
+.kk-map-control:focus-visible { outline: 2px solid var(--color-silver-300); outline-offset: 2px; }
 
 /* Popup card painted by MapLibre (content itself is escaped in lib/map-signals.ts). */
 .kk-popup .maplibregl-popup-content {
@@ -395,10 +447,10 @@
 }
 
 /* Route enter: one soft fade-up per navigation, no layout work. */
-.ux-view-enter { animation: ux-view-enter 240ms var(--ease-kalki) backwards; }
+.ux-view-enter { animation: ux-view-enter 260ms var(--ease-kalki) backwards; }
 
 /* Page-level stagger: direct children arrive in sequence, capped at six. */
-.ux-stagger > * { animation: ux-view-enter 280ms var(--ease-kalki) backwards; }
+.ux-stagger > * { animation: ux-view-enter 300ms var(--ease-kalki) backwards; }
 .ux-stagger > *:nth-child(2) { animation-delay: 40ms; }
 .ux-stagger > *:nth-child(3) { animation-delay: 80ms; }
 .ux-stagger > *:nth-child(4) { animation-delay: 120ms; }
@@ -416,19 +468,19 @@
   }
   .ux-lift:hover {
     transform: translateY(-2px);
-    border-color: var(--color-obsidian-600);
-    box-shadow: 0 20px 44px -26px rgb(0 0 0 / 0.95), 0 0 0 1px rgb(201 162 39 / 0.14);
+    border-color: rgb(245 247 250 / 0.14);
+    box-shadow: 0 22px 46px -26px rgb(0 0 0 / 0.95), 0 0 0 1px rgb(205 212 223 / 0.1);
   }
   .ux-lift:active { transform: translateY(0) scale(0.995); }
 }
 
 /* Floating-layer choreography. */
 .ux-overlay { animation: ux-fade-in 160ms var(--ease-kalki) backwards; }
-.ux-modal { animation: ux-modal-in 200ms var(--ease-kalki) backwards; }
-.ux-drawer { animation: ux-drawer-in 240ms var(--ease-kalki) backwards; }
-.ux-nav-drawer { animation: ux-slide-left-in 220ms var(--ease-kalki) backwards; }
-.ux-toast { animation: ux-toast-in 220ms var(--ease-kalki) backwards; }
-.ux-palette { animation: ux-palette-in 180ms var(--ease-kalki) backwards; }
+.ux-modal { animation: ux-modal-in 220ms var(--ease-kalki) backwards; }
+.ux-drawer { animation: ux-drawer-in 260ms var(--ease-kalki) backwards; }
+.ux-nav-drawer { animation: ux-slide-left-in 240ms var(--ease-kalki) backwards; }
+.ux-toast { animation: ux-toast-in 240ms var(--ease-kalki) backwards; }
+.ux-palette { animation: ux-palette-in 200ms var(--ease-kalki) backwards; }
 /* Popover content carries a popper transform inline: animate opacity only, never transform. */
 .ux-pop[data-state='open'] { animation: ux-pop-in 150ms var(--ease-kalki); }
 
@@ -473,8 +525,8 @@
   transform: translateX(calc(var(--ux-tabs-index, 0) * 100%));
   border-radius: var(--radius-sm);
   background: var(--color-obsidian-800);
-  box-shadow: inset 0 0 0 1px rgb(201 162 39 / 0.28);
-  transition: transform 320ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  box-shadow: inset 0 0 0 1px rgb(205 212 223 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.06);
+  transition: transform 320ms var(--ease-spring);
   pointer-events: none;
 }
 .ux-tabs-trigger {
@@ -495,7 +547,7 @@
   transition: color 160ms var(--ease-kalki);
 }
 .ux-tabs-trigger:hover { color: var(--color-parchment-dim); }
-.ux-tabs-trigger[data-state='active'] { color: var(--color-gold-300); }
+.ux-tabs-trigger[data-state='active'] { color: var(--color-parchment); }
 
 /* Mobile ergonomics: bottom nav + safe areas. */
 .ux-bottom-nav {
@@ -506,12 +558,13 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
-  border-top: 1px solid var(--color-obsidian-700);
-  background: rgb(6 12 28 / 0.92);
-  backdrop-filter: blur(12px);
+  border-top: 1px solid rgb(245 247 250 / 0.08);
+  background: rgb(2 4 10 / 0.9);
+  backdrop-filter: blur(14px) saturate(1.2);
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 .ux-bottom-link {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -524,8 +577,22 @@
   color: var(--color-muted);
   transition: color 160ms var(--ease-kalki);
 }
-.ux-bottom-link[aria-current='page'] { color: var(--color-gold-300); }
-.ux-bottom-link[aria-current='page'] svg { filter: drop-shadow(0 0 6px rgb(201 162 39 / 0.45)); }
+.ux-bottom-link::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: 2px;
+  width: 18px;
+  border-radius: 0 0 2px 2px;
+  background: var(--color-silver-300);
+  opacity: 0;
+  transform: translateX(-50%) scaleX(0.4);
+  transition: opacity 160ms var(--ease-kalki), transform 220ms var(--ease-spring);
+}
+.ux-bottom-link[aria-current='page'] { color: var(--color-parchment); }
+.ux-bottom-link[aria-current='page']::before { opacity: 1; transform: translateX(-50%) scaleX(1); }
+.ux-bottom-link[aria-current='page'] svg { filter: drop-shadow(0 0 7px rgb(205 212 223 / 0.4)); }
 .ux-safe-top { padding-top: env(safe-area-inset-top, 0px); }
 .ux-safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px)); }
 
@@ -559,7 +626,223 @@
   .ux-check path { animation: none !important; }
   .ux-press,
   .ux-lift,
-  .ux-tabs-indicator { transition: none !important; }
+  .ux-tabs-indicator,
+  .ux-bottom-link::before { transition: none !important; }
   .ux-press:active,
   .ux-lift:hover { transform: none; }
+}
+
+/* ============================================================================
+   UX3 LAYER: Space Black + Silver refinements and the global boot loader.
+   Same contract as ux-*: transform / opacity / clip-path only, and the whole
+   layer is disabled under prefers-reduced-motion.
+   ============================================================================ */
+
+@keyframes ux3-orbit {
+  to { transform: rotate(360deg); }
+}
+@keyframes ux3-orbit-rev {
+  to { transform: rotate(-360deg); }
+}
+@keyframes ux3-boot-rise {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ux3-boot-sweep {
+  from { transform: translateX(-130%); }
+  to   { transform: translateX(130%); }
+}
+@keyframes ux3-boot-breathe {
+  0%, 100% { opacity: 0.45; }
+  50%      { opacity: 1; }
+}
+@keyframes ux3-spin-in {
+  from { opacity: 0; transform: rotate(-90deg) scale(0.6); }
+  to   { opacity: 1; transform: rotate(0) scale(1); }
+}
+@keyframes ux3-sheen {
+  from { transform: translateX(-60%) skewX(-18deg); }
+  to   { transform: translateX(220%) skewX(-18deg); }
+}
+
+/* Full-viewport boot state: orbital silver sweep around the K mark, grain,
+   and a progress shimmer. CSS/SVG only, one composited layer per ring. */
+.ux3-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0;
+  background:
+    radial-gradient(680px 460px at 50% 40%, rgb(205 212 223 / 0.06), transparent 64%),
+    radial-gradient(1100px 700px at 50% -10%, rgb(255 255 255 / 0.03), transparent 56%),
+    var(--color-obsidian-950);
+  animation: ux-fade-in 220ms var(--ease-kalki) both;
+}
+.ux3-boot::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
+}
+.ux3-boot-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 148px;
+  height: 148px;
+  animation: ux3-boot-rise 480ms var(--ease-kalki) both;
+}
+.ux3-boot-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 58%,
+    rgb(228 233 240 / 0.05) 66%,
+    rgb(228 233 240 / 0.45) 84%,
+    #f2f5f9 93%,
+    transparent 97%
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.4px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1.4px));
+  animation: ux3-orbit 2.8s linear infinite;
+}
+.ux3-boot-ring--inner {
+  inset: 16px;
+  background: conic-gradient(
+    from 180deg,
+    transparent 0 62%,
+    rgb(228 233 240 / 0.04) 72%,
+    rgb(228 233 240 / 0.3) 88%,
+    rgb(242 245 249 / 0.8) 95%,
+    transparent 98%
+  );
+  animation: ux3-orbit-rev 4.2s linear infinite;
+  opacity: 0.8;
+}
+.ux3-boot-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: var(--radius-lg);
+  border: 1px solid rgb(245 247 250 / 0.14);
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.05), transparent 55%),
+    var(--color-obsidian-850);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.08),
+    0 18px 40px -22px rgb(0 0 0 / 0.9);
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background-clip: padding-box;
+}
+.ux3-boot-mark > span {
+  background: linear-gradient(180deg, #f2f5f9, #aab3c2 62%, #697285);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.ux3-boot-word {
+  margin-top: 22px;
+  font-family: var(--font-display);
+  font-size: var(--text-2xs);
+  font-weight: 550;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  text-transform: uppercase;
+  color: var(--color-parchment-dim);
+  animation: ux-fade-in 600ms var(--ease-kalki) 80ms both;
+}
+.ux3-boot-bar {
+  position: relative;
+  width: 156px;
+  height: 2px;
+  margin-top: 18px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: rgb(245 247 250 / 0.08);
+  animation: ux-fade-in 600ms var(--ease-kalki) 120ms both;
+}
+.ux3-boot-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(228 233 240 / 0.95), transparent);
+  animation: ux3-boot-sweep 1.6s var(--ease-kalki) infinite;
+}
+.ux3-boot-label {
+  margin-top: 14px;
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-muted);
+  animation: ux3-boot-breathe 2.4s ease-in-out infinite;
+}
+
+/* Specular sheen that crosses a card once on hover. The card must be relatively
+   positioned and overflow-hidden for the sweep to stay inside its radius. */
+.ux3-sheen {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.ux3-sheen::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    rgb(245 247 250 / 0.055) 46%,
+    rgb(245 247 250 / 0.09) 50%,
+    rgb(245 247 250 / 0.055) 54%,
+    transparent 70%
+  );
+  transform: translateX(-60%) skewX(-18deg);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ux3-sheen:hover::after { opacity: 1; animation: ux3-sheen 900ms var(--ease-kalki); }
+}
+
+/* Spinner arrives with a soft rotation instead of popping in. */
+.ux3-spin-in { animation: ux3-spin-in 180ms var(--ease-kalki) both; }
+
+/* Link with an underline that grows from the left instead of appearing. */
+.ux3-link {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  background-size: 0% 1px;
+  transition: background-size 220ms var(--ease-kalki), color 160ms var(--ease-kalki);
+}
+.ux3-link:hover { background-size: 100% 1px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ux3-boot,
+  .ux3-boot-stage,
+  .ux3-boot-ring,
+  .ux3-boot-ring--inner,
+  .ux3-boot-word,
+  .ux3-boot-bar,
+  .ux3-boot-bar::after,
+  .ux3-boot-label,
+  .ux3-spin-in { animation: none !important; }
+  .ux3-boot-bar::after { background: rgb(228 233 240 / 0.5); }
+  .ux3-sheen::after { display: none; }
+  .ux3-link { transition: none; }
+  .ux3-link:hover { background-size: 0% 1px; }
 }

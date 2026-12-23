@@ -225,11 +225,15 @@ class TenantPoolRegistry:
             return await self._opener(org8)
         import aiomysql  # noqa: PLC0415
 
+        # `connect_timeout` is the only timeout aiomysql 0.2.0's `connect()` accepts. It has no
+        # `read_timeout`/`write_timeout` parameters, and `create_pool` forwards unknown keywords
+        # straight to `connect()`: passing them made every tenant pool fail with a TypeError, so
+        # every tenant route answered 500 before a connection was ever attempted.
         pool = await aiomysql.create_pool(
             host=s.tenant_db_host, port=s.tenant_db_port, user=tenant_user(org8),
             password=tenant_password(s.tenant_db_secret, org8), db=tenant_schema(org8),
             minsize=1, maxsize=2, autocommit=False, pool_recycle=1200, connect_timeout=5,
-            read_timeout=15, write_timeout=15, charset="utf8mb4",
+            charset="utf8mb4",
         )
         return MySqlDbPool(pool)
 

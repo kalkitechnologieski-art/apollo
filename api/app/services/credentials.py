@@ -8,6 +8,7 @@ mis-joined row *safe* instead of *confusing*.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.core.security import Envelope, SealedSecretInvalid, sha256_hex
@@ -49,15 +50,30 @@ class CredentialVault:
 
     # -- recovery codes: store a hash of the code, seal nothing reversible --------------
     # A recovery code is already a high-entropy secret; the row keeps only its SHA-256 so a
-    # stolen table cannot be used, while the AAD still binds it to the user.
+    # stolen table cannot be used, while the AAD still binds the bundle to the user. `users`
+    # has a single `recovery_ct`, so the whole set lives in one envelope and burning a code
+    # rewrites that envelope with the remaining hashes instead of dropping the other nine.
 
     def code_hash(self, *, user_id: str, code: str) -> str:
         return sha256_hex(f"{user_id}|{code.strip().upper().replace('-', '')}")
 
-    def seal_recovery_bundle(self, *, user_id: str, codes: list[str]) -> list[dict[str, Any]]:
-        return [{"code_hash": self.code_hash(user_id=user_id, code=c),
-                 "sealed": self._env.seal(c, purpose=KIND_RECOVERY, aad=f"recovery|{user_id}|{self.code_hash(user_id=user_id, code=c)}"),
-                 "used_at": None} for c in codes]
+    def seal_recovery_bundle(self, *, user_id: str, codes: list[str]) -> dict[str, str]:
+        return self.seal_recovery_hashes(
+            user_id=user_id, hashes=[self.code_hash(user_id=user_id, code=c) for c in codes])
+
+    def seal_recovery_hashes(self, *, user_id: str, hashes: list[str]) -> dict[str, str]:
+        payload = json.dumps(sorted(str(h) for h in hashes), separators=(",", ":"))
+        return self._env.seal(payload, purpose=KIND_RECOVERY, aad=f"recovery|{user_id}")
+
+    def open_recovery_bundle(self, sealed: dict[str, Any], *, user_id: str) -> list[str]:
+        payload = self._env.open(dict(sealed or {}), purpose=KIND_RECOVERY, aad=f"recovery|{user_id}")
+        try:
+            values = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise SealedSecretInvalid("bundle") from exc
+        if not isinstance(values, list):
+            raise SealedSecretInvalid("bundle")
+        return sorted(str(v) for v in values)
 
     def preview(self, secret: str) -> str:
         """Four characters, for a list UI. Never more."""

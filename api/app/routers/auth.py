@@ -487,7 +487,13 @@ async def _check_mfa(request: Request, user: dict[str, Any], code: str | None, r
 async def _consume_recovery(request: Request, user_id: str, code: str) -> bool:
     svc = services_of(request)
     digest = svc.vault.code_hash(user_id=user_id, code=normalize_code(code))
-    return await svc.control.claim_recovery_code(user_id, digest)
+    # The control store owns the row lock; the vault owns the crypto. Handing it the two
+    # bundle operations keeps the plaintext out of the repository and makes the burn atomic.
+    return await svc.control.claim_recovery_code(
+        user_id, digest,
+        open_bundle=lambda sealed: svc.vault.open_recovery_bundle(sealed, user_id=user_id),
+        seal_bundle=lambda kept: svc.vault.seal_recovery_hashes(user_id=user_id, hashes=kept),
+    )
 
 
 async def _select_org(request: Request, user: dict[str, Any], wanted: str | None) -> tuple[str | None, str | None, str | None]:

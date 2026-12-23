@@ -28,10 +28,10 @@ export function Modal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="ux-overlay fixed inset-0 z-50 bg-obsidian-950/80 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="ux-overlay fixed inset-0 z-50 bg-obsidian-950/72 backdrop-blur-[6px]" />
         <Dialog.Content
           className={clsx(
-            'kk-panel ux-modal fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
+            'kk-panel ux-modal fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 shadow-[var(--shadow-pop)]',
             'max-h-[min(86dvh,46rem)] overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]',
             width,
           )}
@@ -73,11 +73,11 @@ export function Drawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="ux-overlay fixed inset-0 z-40 bg-obsidian-950/70 backdrop-blur-[2px]" />
+        <Dialog.Overlay className="ux-overlay fixed inset-0 z-40 bg-obsidian-950/70 backdrop-blur-sm" />
         <Dialog.Content
           aria-describedby={undefined}
           className={clsx(
-            'ux-drawer fixed right-0 top-0 z-50 flex h-dvh w-full max-w-[58rem] flex-col border-l kk-hairline bg-obsidian-850',
+            'ux-drawer fixed right-0 top-0 z-50 flex h-dvh w-full max-w-[58rem] flex-col border-l kk-hairline bg-[linear-gradient(180deg,var(--color-obsidian-850),var(--color-obsidian-900))]',
             'shadow-[var(--shadow-pop)]',
           )}
         >

@@ -19,6 +19,9 @@ const STATE_TONES: Record<string, { tone: PillTone; label: string }> = {
   pending: { tone: 'warn', label: 'Waiting for approval' },
   done: { tone: 'good', label: 'Done' },
   ok: { tone: 'good', label: 'Healthy' },
+  up: { tone: 'good', label: 'Up' },
+  live: { tone: 'good', label: 'Live' },
+  starting: { tone: 'warn', label: 'Starting' },
   healthy: { tone: 'good', label: 'Healthy' },
   idle: { tone: 'neutral', label: 'Idle' },
   failed: { tone: 'bad', label: 'Failed' },
@@ -43,8 +46,15 @@ const STATE_TONES: Record<string, { tone: PillTone; label: string }> = {
   denied: { tone: 'warn', label: 'Denied' },
 };
 
-export function statusFor(value: string): { tone: PillTone; label: string } {
-  return STATE_TONES[value] ?? { tone: 'neutral', label: value.replace(/_/g, ' ') };
+/**
+ * Human copy for a status token. A payload field can be absent (the gateway's health
+ * body is not the shape this screen was written against), so a missing or non-string
+ * value reads "Unknown" instead of reaching `.replace` and taking the page down.
+ */
+export function statusFor(value: string | null | undefined): { tone: PillTone; label: string } {
+  const token = value === null || value === undefined ? '' : String(value).trim();
+  if (!token) return { tone: 'neutral', label: 'Unknown' };
+  return STATE_TONES[token] ?? { tone: 'neutral', label: token.replace(/_/g, ' ') };
 }
 
 export function StatusPill({
@@ -60,11 +70,11 @@ export function StatusPill({
   count?: number;
   className?: string;
 }) {
-  const resolved = value ? statusFor(value) : { tone: tone ?? 'neutral', label: label ?? '' };
+  const resolved = statusFor(value);
   return (
     <span
       className={clsx(
-        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-2xs font-medium',
+        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-2xs font-medium shadow-[inset_0_1px_0_rgb(255_255_255/0.04)]',
         TONES[tone ?? resolved.tone],
         className,
       )}
@@ -85,7 +95,8 @@ export function StagePill({ stage }: { stage: number }) {
         {[0, 1, 2, 3, 4].map((i) => (
           <span
             key={i}
-            className={clsx('h-3 w-1 rounded-[1px]', i <= stage ? 'bg-gold-500' : 'bg-obsidian-600')}
+            aria-hidden
+            className={clsx('h-3 w-1 rounded-[1px]', i <= stage ? 'bg-silver-300' : 'bg-obsidian-600')}
           />
         ))}
       </span>

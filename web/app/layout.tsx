@@ -47,7 +47,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="kk-grain font-sans text-base antialiased">
         <a
           href="#kalki-main"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[80] focus:rounded-[var(--radius-sm)] focus:bg-gold-500 focus:px-3 focus:py-2 focus:text-sm focus:text-obsidian-950"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[80] focus:rounded-[var(--radius-sm)] focus:bg-silver-200 focus:px-3 focus:py-2 focus:text-sm focus:text-obsidian-950"
         >
           Skip to main content
         </a>

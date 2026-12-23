@@ -45,16 +45,52 @@ Live-verified on 2026-12-23 through the Cloudflare dashboard:
 
 ## Deployment status
 
-- **Deployed**: `https://kalki-edge.kalki-edge.workers.dev` (version `f6a79423-809e-45b2-aca3-72470193d871`, workers.dev subdomain `kalki-edge`).
+- **Deployed**: `https://kalki-edge.kalki-edge.workers.dev` (version `a58a611f-08ce-4d17-9ada-a8f5b1854ca2`, workers.dev subdomain `kalki-edge`).
 - Custom domain `edge.kalki-intelligence.in`: the owner/main session adds the CNAME (not done from here).
-- Live-tested: `/api/edge/health` 200 with all bindings true; `/go/:code` 301 (click counter incremented), unknown/invalid code 404; capture 400/413/415/403 paths; POST health 405; static asset `/` 200.
-- **Secrets not set** (values unknown here): `TURNSTILE_SECRET_KEY`, `VPS_INGEST_TOKEN`, `MAP_SNAPSHOT_TOKEN`. Until `TURNSTILE_SECRET_KEY` exists, `/api/edge/capture` correctly fails closed with 403.
+- Live-tested: `/api/edge/health` 200 with all bindings true; `/go/:code` 301 (click counter incremented), unknown/invalid code 404; capture 400/413/415/403 paths; POST health 405; static asset `/` 200; `/api/edge/ai/chat` real model calls (see below).
+- **Secrets not set** (values unknown here): `TURNSTILE_SECRET_KEY`, `VPS_INGEST_TOKEN`, `MAP_SNAPSHOT_TOKEN`, `AI_SHARED_SECRET` (optional). Until `TURNSTILE_SECRET_KEY` exists, `/api/edge/capture` correctly fails closed with 403.
+
+## AI chat endpoint (`/api/edge/ai/chat`)
+
+One endpoint, two methods:
+
+- `GET` - status only (no model call, no cost): allowed models, today's neuron usage, rate-limit mode.
+- `POST` - one chat completion under a hard daily neuron budget:
+
+```bash
+curl -s -X POST https://kalki-edge.kalki-edge.workers.dev/api/edge/ai/chat \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Reply with exactly: KALKI-OK"}],"max_tokens":32}'
+# {"ok":true,"model":"@cf/ibm-granite/granite-4.0-h-micro","response":"KALKI-OK",
+#  "usage":{"neurons":0.121...,"prompt_tokens":39,"completion_tokens":6},
+#  "budget":{"day":"20261223","used":31,"cap":8000}}
+```
+
+Request rules (strict validation, unknown fields dropped): body ≤ 8 KiB JSON; exactly one of `prompt` (≤4000 chars) or `messages` (1-20 of `{role: system|user|assistant, content}`); `max_tokens` 1-512 (default 256); `model` must be in the allowlist.
+
+Model allowlist: `AI_MODEL_ALLOWLIST` (first entry is the default). Verified live against the account on 2026-12-23: `@cf/meta/llama-3.1-8b-instruct` is **not offered**; the default is `@cf/ibm-granite/granite-4.0-h-micro` (cheapest verified text-generation model, real calls cost ~0.02-0.12 neurons). `@cf/meta/llama-3.2-11b-vision-instruct` exists but requires accepting a Meta license agreement first - not accepted on the owner's behalf.
+
+Daily neuron budget (hard cap):
+
+- KV key `ai:neurons:YYYYMMDD` (UTC), TTL 2 days.
+- Cap: `AI_DAILY_NEURON_CAP` (default **8000** - the owner playbook's cap even though the plan grants 10k/day).
+- The estimated cost is **reserved before** the call (`AI_NEURONS_PER_TOKEN`, default 0.1, applied to input tokens + max_tokens). The real `usage.neurons` from the API corrects the counter **upward only**, so the cap can never be overspent by the estimate.
+- Exhausted budget → `429 {"ok":false,"error":"ai_budget_exhausted",...}` (stable code).
+
+Access control:
+
+- If `AI_SHARED_SECRET` is set: `x-ai-secret: <value>` header required (constant-time compare), 401 otherwise.
+- If not set: allowed, but rate-limited per client IP: `AI_RATE_LIMIT_PER_HOUR` (default 20/hour) via KV `ai:rl:<sha256(ip)>:<YYYYMMDDHH>` - raw IPs are never stored.
+
+Privacy: prompt content is never logged or stored. KV holds only neuron counts, hashed IP counters and metadata.
+
+Env vars: `AI_DAILY_NEURON_CAP`, `AI_MODEL_ALLOWLIST`, `AI_NEURONS_PER_TOKEN` (optional), `AI_RATE_LIMIT_PER_HOUR`, `AI_SHARED_SECRET` (`wrangler secret put`, optional).
 
 **Not live-tested** (needs credentials or a deploy this session cannot do):
 
-- the deployed Worker itself (`wrangler deploy` needs a scoped API token - none exists yet), so `/api/edge/*` and `/go/*` HTTP behaviour is covered by unit tests, not by a live request;
+- the shared-secret mode of the AI endpoint (`AI_SHARED_SECRET` is not set; the constant-time compare is unit-tested);
 - Turnstile `siteverify` (needs a real Turnstile widget + secret);
-- the KV snapshot write (needs a scoped API token for the script; the dry-run path is tested).
+- the KV snapshot write of `map-snapshot-push.mjs` (needs a scoped API token; the dry-run path is tested against the real API).
 
 Still open (owner action, see [Deploy runbook](#deploy-runbook)):
 
@@ -287,7 +323,7 @@ Codes are `[A-Za-z0-9_-]{4,32}`; redirects are `301` with `Cache-Control: no-sto
 - [x] KV writes batched: one key, at most once per 60s, skipped when hash unchanged
 - [x] Queue consumer batches up to 100 messages, one HTTP forward per batch
 - [x] R2 writes are for cold Parquet + audit PDFs only (batched by the archiver, not per event)
-- [x] Workers AI capped at 8000 neurons/day (enforce when an AI binding is added; none here)
+- [x] Workers AI hard-capped at 8000 neurons/day in the worker (`AI_DAILY_NEURON_CAP`, KV budget)
 - [ ] Spend caps set: Workers $0.50, DO $0.10 (dashboard)
 - [ ] Budget alerts at $5.25 / $6.00 (dashboard)
 - [ ] `VPS_INGEST_URL` + token configured so the queue drains

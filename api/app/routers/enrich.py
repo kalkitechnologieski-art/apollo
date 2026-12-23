@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.errors import ApiError, ErrorCode
-from app.deps import PROFILE_SESSION_CSRF, accepted, enforce_idempotency, profile, require_roles, tenant_repo
+from app.deps import (PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, accepted, enforce_idempotency, profile,
+                      require_roles, tenant_repo)
 from app.schemas.common import JobAccepted
 from app.schemas.leads import EnrichBulkRequest, EnrichRequest
+from app.schemas.ops import EnrichmentJobsPage
 from app.services import taps as tap_flow
 from app.services.arq_submit import JOB_ENRICH_BULK, JOB_ENRICH_ONE, submit_and_record
 from app.services.ports import TenantRepo
@@ -45,6 +47,19 @@ async def enrich_bulk(request: Request, body: EnrichBulkRequest,
     await svc.audit.record(request, action="enrich.bulk", target=job_id, actor=principal.user_id,
                            org8=repo.org8, meta={"count": len(body.ids)})
     return accepted(job_id)
+
+
+@router.get("/jobs", response_model=EnrichmentJobsPage, openapi_extra=profile(PROFILE_SESSION_READ))
+async def list_jobs(request: Request, repo: TenantRepo = Depends(tenant_repo),
+                    limit: int = Query(default=20, ge=1, le=50),
+                    cursor: str | None = Query(default=None, max_length=120)) -> EnrichmentJobsPage:
+    """This org's enrichment queue, newest first.
+
+    Declared before `/{entity_id}`: FastAPI matches paths in declaration order, and a GET on the
+    entity route is the 405 the console was getting (`jobs` is a legal entity id shape).
+    """
+    rows, next_cursor = await repo.list_enrichment_jobs(limit, cursor)
+    return EnrichmentJobsPage(items=rows, next_cursor=next_cursor)
 
 
 @router.post("/{entity_id}", response_model=JobAccepted, status_code=202,

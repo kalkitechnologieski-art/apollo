@@ -45,7 +45,11 @@ export default function RequestAccessPage() {
     return (
       <div className="space-y-5">
         <header>
-          <h1 className="text-xl text-parchment">Request received</h1>
+          <p className="kk-label mb-2 flex items-center gap-2">
+            <span aria-hidden className="h-px w-6 bg-silver-500/60" />
+            Access request
+          </p>
+          <h1 className="text-xl tracking-[-0.01em] text-parchment">Request received</h1>
           <p className="mt-1 text-sm text-muted">{REQUEST_ACK}</p>
         </header>
 
@@ -78,7 +82,7 @@ export default function RequestAccessPage() {
 
         <p className="text-xs text-muted">
           Already approved?{' '}
-          <a href="/login" className="text-gold-500 underline underline-offset-2">
+          <a href="/login" className="ux3-link text-silver-300 hover:text-silver-100">
             Sign in
           </a>
         </p>
@@ -89,7 +93,11 @@ export default function RequestAccessPage() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-xl text-parchment">Request a workspace</h1>
+        <p className="kk-label mb-2 flex items-center gap-2">
+          <span aria-hidden className="h-px w-6 bg-silver-500/60" />
+          New workspace
+        </p>
+        <h1 className="text-xl tracking-[-0.01em] text-parchment">Request a workspace</h1>
         <p className="mt-1 text-sm text-muted">
           A KALKI administrator approves requests. You will get an invite by email when your organisation is
           provisioned — usually the same working day.
@@ -123,7 +131,10 @@ export default function RequestAccessPage() {
         </Field>
 
         {error ? (
-          <p role="alert" className="text-sm text-verdict-no">
+          <p
+            role="alert"
+            className="rounded-[var(--radius-md)] border border-verdict-no/40 bg-verdict-no/[0.07] px-3 py-2 text-sm text-verdict-no"
+          >
             {error}
           </p>
         ) : null}
@@ -132,7 +143,10 @@ export default function RequestAccessPage() {
           Send access request
         </Button>
         <p className="text-xs text-muted">
-          Already have a seat? <a href="/login" className="text-gold-500 underline underline-offset-2">Sign in</a>
+          Already have a seat?{' '}
+          <a href="/login" className="ux3-link text-silver-300 hover:text-silver-100">
+            Sign in
+          </a>
         </p>
       </form>
     </div>

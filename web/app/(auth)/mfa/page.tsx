@@ -72,17 +72,21 @@ export default function MfaPage() {
     <div className="mx-auto max-w-[34rem] space-y-6 py-8">
       <header className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl text-parchment">Two-step verification</h1>
+          <p className="kk-label mb-2 flex items-center gap-2">
+            <span aria-hidden className="h-px w-6 bg-silver-500/60" />
+            Account security
+          </p>
+          <h1 className="text-xl tracking-[-0.01em] text-parchment">Two-step verification</h1>
           <p className="mt-1 text-sm text-muted">
             Optional extra security for owners and KALKI staff. You can enable it now or skip and turn it on anytime in Settings.
           </p>
         </div>
-        <Link href="/" className="shrink-0 text-sm text-gold-500 underline underline-offset-2 hover:text-gold-300">
+        <Link href="/" className="ux3-link shrink-0 text-sm text-silver-300 hover:text-silver-100">
           Skip for now
         </Link>
       </header>
 
-      <div className="kk-panel space-y-4 p-4">
+      <div className="kk-panel space-y-4 p-5">
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm text-parchment-dim">Current state</p>
           <StatusPill value={me?.mfa_enrolled ? 'active' : 'pending'} label={me?.mfa_enrolled ? 'Two-step on' : 'Two-step off'} tone={me?.mfa_enrolled ? 'good' : 'warn'} />
@@ -186,14 +190,17 @@ export default function MfaPage() {
         )}
 
         {error ? (
-          <p role="alert" className="text-sm text-verdict-no">
+          <p
+            role="alert"
+            className="rounded-[var(--radius-md)] border border-verdict-no/40 bg-verdict-no/[0.07] px-3 py-2 text-sm text-verdict-no"
+          >
             {error}
           </p>
         ) : null}
       </div>
 
       {me?.mfa_enrolled ? (
-        <div className="kk-panel flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="kk-panel flex flex-wrap items-center justify-between gap-3 p-5">
           <div>
             <p className="text-sm text-parchment">Two-step is on for {me.email}</p>
             <p className="mt-0.5 text-xs text-muted">Generating a new secret invalidates the old one and the codes you hold.</p>

@@ -20,7 +20,7 @@ export function OrgSwitcher() {
             <span
               aria-hidden
               className="grid size-5 shrink-0 place-items-center rounded-[var(--radius-sm)] border border-obsidian-600 text-2xs"
-              style={active ? { borderColor: 'var(--color-gold-600)' } : undefined}
+              style={active ? { borderColor: 'var(--color-silver-400)' } : undefined}
             >
               {active?.org8?.slice(0, 2).toUpperCase() ?? <Building2 className="size-3" />}
             </span>
@@ -58,7 +58,7 @@ export function OrgSwitcher() {
                   }}
                   className={
                     isActive
-                      ? 'ux-tap flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-obsidian-800 px-2 py-1.5 text-left'
+                      ? 'ux-tap flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-obsidian-800 px-2 py-1.5 text-left shadow-[inset_0_0_0_1px_rgb(205_212_223/0.08)]'
                       : 'ux-tap flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-obsidian-800'
                   }
                 >
@@ -68,7 +68,7 @@ export function OrgSwitcher() {
                       {membership.org8} · {roleLabels[membership.role as keyof typeof roleLabels] ?? membership.role}
                     </span>
                   </span>
-                  {isActive ? <Check className="size-3.5 shrink-0 text-gold-500" aria-hidden /> : null}
+                  {isActive ? <Check className="size-3.5 shrink-0 text-silver-300" aria-hidden /> : null}
                 </button>
               </li>
             );

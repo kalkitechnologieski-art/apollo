@@ -105,7 +105,10 @@ class TapOut(Strict):
     method: str
     path: str
     lane: str
-    status: Literal["pending", "approved", "rejected", "consumed", "expired"]
+    # The DDL's vocabulary (`chk_tap_status`), which is also what the console filters on and what
+    # every other lane in this codebase compares a tap row against. The earlier literal said
+    # `pending`, a word no column can hold, so every staged row failed response validation as a 500.
+    status: Literal["staged", "approved", "rejected", "consumed", "expired"]
     body_hash: str
     size: int = 0
     note: str | None = None
@@ -145,6 +148,62 @@ class JobOut(Strict):
     updated_at: int = 0
     progress: int = 0
     detail: dict[str, Any] = Field(default_factory=dict)
+
+
+# -- enrichment queue (tenant `enrichment_jobs`) --------------------------------------------
+
+class EnrichmentJobOut(Strict):
+    """One row of the console's job list. `stage` is the 0-based ladder position the console types
+    as `EnrichmentStage`; the table stores the 1-based `hop`, so the store subtracts one."""
+
+    job_id: str = Field(pattern=ID_PATTERN)
+    entity_id: str | None = Field(default=None, pattern=ID_PATTERN)
+    status: Literal["queued", "running", "done", "failed", "sniped_oom"]
+    stage: int = Field(default=0, ge=0, le=4)
+    ram_peak_mb: int | None = Field(default=None, ge=0)
+    started_at: int = 0
+    finished_at: int = 0
+    error: str | None = None
+
+
+class EnrichmentJobsPage(Strict):
+    """Keyset page: `next_cursor` is opaque and only ever comes back from this endpoint."""
+
+    items: list[EnrichmentJobOut]
+    next_cursor: str | None = None
+
+
+# -- ops counters (the console's daily funnel) -----------------------------------------------
+
+class OpsCounterDay(Strict):
+    """One IST day of the console's funnel.
+
+    The named fields are the console's own vocabulary. `consumers_found`..`crm_written` repeat the
+    same facts under the names the checked-in web types read, because the two clients were written
+    against different drafts of this read: `leads` is new consumers, `hot` is the subset with a
+    consumer score high enough to work first, `replies` is inbound conversation events, and
+    `approvals_pending` is the live queue size (a snapshot, not a per-day count).
+    """
+
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    leads: int = Field(default=0, ge=0)
+    sent: int = Field(default=0, ge=0)
+    replies: int = Field(default=0, ge=0)
+    hot: int = Field(default=0, ge=0)
+    approvals_pending: int = Field(default=0, ge=0)
+    consumers_found: int = Field(default=0, ge=0)
+    enriched: int = Field(default=0, ge=0)
+    verified: int = Field(default=0, ge=0)
+    taps_staged: int = Field(default=0, ge=0)
+    taps_approved: int = Field(default=0, ge=0)
+    crm_written: int = Field(default=0, ge=0)
+
+
+class OpsCountersOut(Strict):
+    items: list[OpsCounterDay]
+    totals: dict[str, int] = Field(default_factory=dict)
+    days: int = Field(default=1, ge=1, le=31)
+    generated_at: int = 0
 
 
 class CanaryRequest(Strict):

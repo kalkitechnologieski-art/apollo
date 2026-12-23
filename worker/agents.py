@@ -261,6 +261,23 @@ async def _bounded(
         return None
 
 
+async def _call(
+    fn: Callable[..., Any],
+    *args: Any,
+    budget: RunBudget,
+    where: str,
+    errors: list[dict[str, Any]],
+) -> Any:
+    """Run one synchronous call in a worker thread under what is left of the budget.
+
+    The DB and Redis clients are synchronous. Called straight from an agent coroutine
+    they block the event loop, and ``asyncio.wait_for`` cannot cancel a synchronous
+    call -- it only regains control when the call returns. ``asyncio.to_thread`` makes
+    the deadline real again: the loop keeps turning even when the call does not.
+    """
+    return await _bounded(asyncio.to_thread(fn, *args), budget, where=where, errors=errors)
+
+
 # --------------------------------------------------------------------------- #
 # priority tiers -- the maths the watchlist will use once it has the columns
 # --------------------------------------------------------------------------- #
@@ -400,14 +417,19 @@ async def scout(ctx: Mapping[str, Any], org8: str | None = None) -> dict[str, An
     if budget.expired():
         return result("scout", org, skipped=[{"what": "scout", "reason": "budget"}])
 
-    try:
-        tenant = _tenant(rt, org)
-        rows = tenant.query(
-            _SCOUT_SQL.format(schema=tenant.schema),
-            (tenant.org_id, validate.bounded_int(SCOUT_MAX_ROWS, lo=1, hi=200, field="scout_limit")),
-        )
-    except Exception as exc:  # noqa: BLE001
-        return result("scout", org, errors=[{"where": "competitor_watchlist", "error": type(exc).__name__}])
+    tenant = await _call(_tenant, rt, org, budget=budget, where="tenant", errors=errors)
+    if tenant is None:
+        return result("scout", org, errors=errors)
+    rows = await _call(
+        tenant.query,
+        _SCOUT_SQL.format(schema=tenant.schema),
+        (tenant.org_id, validate.bounded_int(SCOUT_MAX_ROWS, lo=1, hi=200, field="scout_limit")),
+        budget=budget,
+        where="competitor_watchlist",
+        errors=errors,
+    )
+    if rows is None:
+        return result("scout", org, errors=errors)
 
     now = clock.now_ist()
     due: Counter[str] = Counter()
@@ -429,7 +451,12 @@ async def scout(ctx: Mapping[str, Any], org8: str | None = None) -> dict[str, An
 
     keyspace = rt.keyspace(org, {})
     token = f"{clock.ist_day()}:{clock.ist_hour() // 6}"
-    if not keyspace.claim_idempotent(org, "agent_scout", token):
+    claimed = await _call(
+        keyspace.claim_idempotent, org, "agent_scout", token, budget=budget, where="claim", errors=errors
+    )
+    if claimed is None:
+        return result("scout", org, actions=actions, skipped=skipped, errors=errors)
+    if not claimed:
         skipped.append({"what": "poll_signals", "reason": "already_ran_bucket", "token": token})
         return result("scout", org, actions=actions, skipped=skipped, errors=errors)
 
@@ -455,7 +482,13 @@ async def sentinel(ctx: Mapping[str, Any], org8: str | None = None) -> dict[str,
     actions: list[str] = []
     skipped: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
-    budget = RunBudget(rt.clock_fn, budget_seconds(_settings_for(rt, org)))
+    # The settings row is a sync DB read: fetch it off the loop under a bootstrap
+    # deadline, then size the run budget from what it returned.
+    boot = RunBudget(rt.clock_fn, DEFAULT_BUDGET_S)
+    settings = await _call(_settings_for, rt, org, budget=boot, where="settings", errors=errors)
+    if settings is None:
+        return result("sentinel", org, errors=errors)
+    budget = RunBudget(rt.clock_fn, budget_seconds(settings))
     payload = await _bounded(jobs.gate_batch(ctx, org), budget, where="gate_batch", errors=errors)
     if payload is not None:
         gated = int(payload.get("gated", 0) or 0)
@@ -480,7 +513,11 @@ async def detective(ctx: Mapping[str, Any], org8: str | None = None, limit: int 
     actions: list[str] = []
     skipped: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
-    budget = RunBudget(rt.clock_fn, budget_seconds(_settings_for(rt, org)))
+    boot = RunBudget(rt.clock_fn, DEFAULT_BUDGET_S)
+    settings = await _call(_settings_for, rt, org, budget=boot, where="settings", errors=errors)
+    if settings is None:
+        return result("detective", org, errors=errors)
+    budget = RunBudget(rt.clock_fn, budget_seconds(settings))
     cap = validate.bounded_int(int(limit or db.CLAIM_BATCH), lo=1, hi=DETECTIVE_MAX_JOBS, field="detective_limit")
     payload = await _bounded(jobs.enrich_bulk(ctx, org, cap), budget, where="enrich_bulk", errors=errors)
     if payload is not None:
@@ -544,29 +581,27 @@ async def guardian(ctx: Mapping[str, Any]) -> dict[str, Any]:
     actions: list[str] = []
     errors: list[dict[str, Any]] = []
     keyspace = rt.keyspace(CONTROL_ORG, {})
+    budget = RunBudget(rt.clock_fn, DEFAULT_BUDGET_S)
 
-    control = "up"
-    try:
-        rows = rt.control.query("SELECT 1 AS ping", ())
-        if not rows:
-            control = "silent"
-    except Exception as exc:  # noqa: BLE001
+    rows = await _call(rt.control.query, "SELECT 1 AS ping", (), budget=budget, where="control", errors=errors)
+    if rows is None:
         control = "down"
-        errors.append({"where": "control", "error": type(exc).__name__})
+    elif rows:
+        control = "up"
+    else:
+        control = "silent"
     actions.append(f"control:{control}")
 
-    redis_state = "up"
-    try:
-        redis_state = "up" if keyspace.redis.ping() else "silent"
-    except Exception as exc:  # noqa: BLE001
+    pong = await _call(keyspace.redis.ping, budget=budget, where="redis", errors=errors)
+    if pong is None:
         redis_state = "down"
-        errors.append({"where": "redis", "error": type(exc).__name__})
+    else:
+        redis_state = "up" if pong else "silent"
     actions.append(f"redis:{redis_state}")
 
-    mem_mb = rt.runner.available_memory_mb()
+    mem_mb = await _call(rt.runner.available_memory_mb, budget=budget, where="memory", errors=errors)
     floor_mb = int(getattr(rt.runner, "mem_floor_mb", 0) or 0)
     if mem_mb is None:
-        errors.append({"where": "memory", "error": "unreadable"})
         actions.append("mem:unknown")
     elif floor_mb and mem_mb < floor_mb:
         errors.append({"where": "memory", "error": "below_floor", "available_mb": mem_mb, "floor_mb": floor_mb})
@@ -578,7 +613,7 @@ async def guardian(ctx: Mapping[str, Any]) -> dict[str, Any]:
     if redis_state == "up":
         # Wall clock, matching the beat that settings.fanout writes (redis_keys.beat's
         # default), not the runtime's monotonic budget clock.
-        tick_age = redis_keys.tick_age_s(keyspace.redis)
+        tick_age = await _call(redis_keys.tick_age_s, keyspace.redis, budget=budget, where="tick", errors=errors)
         if tick_age is None or tick_age > TICK_STALE_S:
             errors.append(
                 {
@@ -592,20 +627,22 @@ async def guardian(ctx: Mapping[str, Any]) -> dict[str, Any]:
     if errors:
         summary = ", ".join(f"{entry.get('where')}:{entry.get('error')}" for entry in errors)
         logger.warning("GUARDIAN-AGENT degraded: %s", summary)
-        try:
-            keyspace.publish(
-                CONTROL_ORG,
-                "ops_health",
-                {
-                    "agent": "guardian",
-                    "degraded": [f"{entry.get('where')}:{entry.get('error')}" for entry in errors],
-                    "mem_mb": -1 if mem_mb is None else int(mem_mb),
-                    "tick_age_s": -1 if tick_age is None else int(tick_age),
-                },
-            )
+        reported = await _call(
+            keyspace.publish,
+            CONTROL_ORG,
+            "ops_health",
+            {
+                "agent": "guardian",
+                "degraded": [f"{entry.get('where')}:{entry.get('error')}" for entry in errors],
+                "mem_mb": -1 if mem_mb is None else int(mem_mb),
+                "tick_age_s": -1 if tick_age is None else int(tick_age),
+            },
+            budget=budget,
+            where="publish",
+            errors=errors,
+        )
+        if reported is not None:
             actions.append("reported:ops_health")
-        except Exception as exc:  # noqa: BLE001 - a failed report is itself reported
-            errors.append({"where": "publish", "error": type(exc).__name__})
     return result("guardian", "", actions=actions, errors=errors)
 
 

@@ -9,6 +9,7 @@ import {
   constantTimeEqual,
   estimateNeurons,
   estimateTokens,
+  extractAiText,
   parseModelAllowlist,
   parsePositiveNumber,
   requestText,
@@ -135,6 +136,16 @@ test("ai: constant-time comparison is correct for equal and unequal secrets", ()
   assert.equal(constantTimeEqual("secret", "secret-longer"), false);
   assert.equal(constantTimeEqual("", ""), true);
   assert.equal(constantTimeEqual(undefined, "x"), false);
+});
+
+test("ai: extractAiText normalizes the three Workers AI output shapes", () => {
+  assert.equal(extractAiText({ response: "plain" }), "plain");
+  assert.equal(extractAiText({ choices: [{ message: { content: "chat" } }] }), "chat");
+  assert.equal(extractAiText({ choices: [{ text: " completion" }] }), " completion");
+  assert.equal(extractAiText({ choices: [{ message: { content: "chat" }, text: "ignored" }] }), "chat");
+  assert.equal(extractAiText({ usage: {} }), null);
+  assert.equal(extractAiText(null), null);
+  assert.equal(extractAiText("string"), null);
 });
 
 test("ai: sha256 of IPs matches the known vector", async () => {

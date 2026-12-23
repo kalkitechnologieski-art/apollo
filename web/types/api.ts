@@ -359,14 +359,18 @@ export interface TapRow {
 
 // ---------------------------------------------------------------- ops + crm
 
+/**
+ * GET /ops/health. The gateway answers the contract's HealthOut: an overall verdict plus a
+ * named checks map and a limits dump. Every field is optional here on purpose - the console
+ * renders what arrived and says "Unknown" for the rest instead of throwing on a missing key.
+ */
 export interface OpsHealth {
-  api: 'ok' | 'degraded' | 'down';
-  worker: 'ok' | 'degraded' | 'down';
-  queue_depth: number;
-  db: 'ok' | 'degraded' | 'down';
-  mem_used_mb: number;
-  mem_limit_mb: number;
-  collector_lanes: { platform: string; state: 'ok' | 'cooling' | 'blocked'; last_run: string | null }[];
+  ok?: boolean;
+  state?: 'live' | 'degraded' | 'starting';
+  version?: string;
+  request_id?: string;
+  checks?: Record<string, string>;
+  limits?: Record<string, unknown>;
 }
 
 export interface CrmSyncStatus {

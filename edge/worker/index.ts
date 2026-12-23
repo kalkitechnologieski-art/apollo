@@ -15,6 +15,7 @@ import {
   budgetCheck,
   constantTimeEqual,
   estimateNeurons,
+  extractAiText,
   parseModelAllowlist,
   parsePositiveNumber,
   requestText,
@@ -341,8 +342,7 @@ async function handleAiChat(request: Request, env: Env): Promise<Response> {
       .catch(() => undefined);
   }
 
-  const responseText = (output as { response?: unknown })?.response;
-  const text = typeof responseText === "string" ? responseText : null;
+  const text = extractAiText(output);
   return json({
     ok: true,
     model: validated.value.model,

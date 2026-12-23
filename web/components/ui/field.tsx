@@ -4,7 +4,7 @@ import * as Switch from '@radix-ui/react-switch';
 import { clsx } from 'clsx';
 
 const CONTROL =
-  'w-full rounded-[var(--radius-md)] border border-obsidian-600 bg-obsidian-950 px-2.5 text-base text-parchment placeholder:text-faint transition-colors hover:border-obsidian-600 focus:border-gold-600 disabled:opacity-50';
+  'w-full rounded-[var(--radius-md)] border border-obsidian-600 bg-obsidian-950 px-2.5 text-base text-parchment placeholder:text-faint transition-[border-color,box-shadow] hover:border-obsidian-600 focus:border-silver-500 focus:shadow-[0_0_0_3px_rgb(205_212_223/0.08)] disabled:opacity-50';
 
 export function Field({
   label,
@@ -83,14 +83,14 @@ export function Toggle({
         aria-label={label}
         className={clsx(
           'relative h-5 w-9 shrink-0 rounded-full border transition-colors',
-          checked ? 'border-gold-600 bg-gold-500/25' : 'border-obsidian-600 bg-obsidian-950',
+          checked ? 'border-silver-500 bg-silver-400/25' : 'border-obsidian-600 bg-obsidian-950',
           disabled && 'opacity-45',
         )}
       >
         <Switch.Thumb
           className={clsx(
             'block size-3.5 translate-x-1 rounded-full transition-transform duration-150',
-            checked ? 'translate-x-[19px] bg-gold-500' : 'bg-muted',
+            checked ? 'translate-x-[19px] bg-silver-200' : 'bg-muted',
           )}
         />
       </Switch.Root>

@@ -6,7 +6,7 @@ import { useEffect } from 'react';
 import { useSession } from '../../hooks/use-permission';
 import { AppShell } from '../../components/app-shell';
 import { EmptyState } from '../../components/empty-state';
-import { CardSkeleton } from '../../components/ui/skeleton';
+import { BootLoader } from '../../components/ux/boot-loader';
 
 export default function ConsoleLayout({ children }: { children: React.ReactNode }) {
   const { me, loading } = useSession();
@@ -21,10 +21,8 @@ export default function ConsoleLayout({ children }: { children: React.ReactNode 
 
   if (loading || !me) {
     return (
-      <div id="kalki-main" className="mx-auto max-w-3xl space-y-3 p-6">
-        <p className="kk-label">Opening your workspace</p>
-        <CardSkeleton lines={5} />
-        <CardSkeleton lines={3} />
+      <div id="kalki-main">
+        <BootLoader />
       </div>
     );
   }

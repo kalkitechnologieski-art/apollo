@@ -144,6 +144,25 @@ export async function sha256HexAsync(value) {
 }
 
 /**
+ * Normalize the text out of the different Workers AI output shapes:
+ * `{ response }`, chat completions (`choices[0].message.content`) and
+ * text completions (`choices[0].text`).
+ * @param {unknown} output
+ * @returns {string | null}
+ */
+export function extractAiText(output) {
+  if (!output || typeof output !== "object") return null;
+  const record = /** @type {{ response?: unknown, choices?: Array<{ text?: unknown, message?: { content?: unknown } }> }} */ (output);
+  if (typeof record.response === "string") return record.response;
+  const choice = Array.isArray(record.choices) ? record.choices[0] : undefined;
+  if (choice) {
+    if (typeof choice.message?.content === "string") return choice.message.content;
+    if (typeof choice.text === "string") return choice.text;
+  }
+  return null;
+}
+
+/**
  * @param {unknown} messages
  * @param {string[]} errors
  * @returns {Array<{ role: string, content: string }> | undefined}

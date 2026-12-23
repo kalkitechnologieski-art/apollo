@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import os
+import threading
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -58,6 +59,15 @@ RAM_FLOOR_AFTER_BURST_MB: int = 1100
 WORKER_CONTAINER_MEM: str = "260m"
 #: Two cores means two busy collectors at once; a third just lengthens every queue.
 WORKER_MAX_JOBS_DEFAULT: int = 2
+
+#: A synchronous DBAPI call must never be able to outlive its usefulness. A control-plane
+#: statement waiting on a metadata lock otherwise sits for MariaDB's ``lock_wait_timeout``
+#: (24 h by default) and takes whoever shares the connection with it. Tenant connections get
+#: only the connect bound: tenant work (dedupe sweep, archive count) may legitimately be
+#: heavy and must not be aborted mid-flight.
+CONTROL_CONNECT_TIMEOUT_S: int = 10
+CONTROL_READ_TIMEOUT_S: int = 30
+TENANT_CONNECT_TIMEOUT_S: int = 10
 
 #: Every env var this process reads. A test asserts the list is exhaustive over the
 #: ``KALKI_`` namespace, so a new knob cannot arrive without appearing here.
@@ -449,7 +459,11 @@ def build_redis(url: str) -> Any:
 
 
 def build_control_conn(env: Env, *, connector: Callable[..., Any] | None = None) -> db.Conn:
-    """Control-schema connection. DML only, as CONTRACT requires for the worker."""
+    """Control-schema connection. DML only, as CONTRACT requires for the worker.
+
+    Returns a :class:`ThreadLocalConn`: callers keep seeing one ``db.Conn``, but each
+    thread gets its own driver connection, because the driver is not thread-safe.
+    """
     if connector is None:
         connector = _mariadb_connector()
     kwargs: dict[str, Any] = {
@@ -460,11 +474,25 @@ def build_control_conn(env: Env, *, connector: Callable[..., Any] | None = None)
         "database": env.db_name,
         "autocommit": True,
     }
-    try:
-        raw = connector(**kwargs)
-    except TypeError:  # pragma: no cover - driver signature differences
-        raw = connector(host=kwargs["host"], user=kwargs["user"], password=kwargs["password"], db=kwargs["database"])
-    return _DictConn(raw)
+
+    def factory() -> db.Conn:
+        try:
+            raw = connector(
+                **kwargs,
+                connect_timeout=CONTROL_CONNECT_TIMEOUT_S,
+                read_timeout=CONTROL_READ_TIMEOUT_S,
+                write_timeout=CONTROL_READ_TIMEOUT_S,
+            )
+        except TypeError:  # pragma: no cover - driver signature differences
+            try:
+                raw = connector(**kwargs)
+            except TypeError:
+                raw = connector(
+                    host=kwargs["host"], user=kwargs["user"], password=kwargs["password"], db=kwargs["database"]
+                )
+        return _DictConn(raw)
+
+    return ThreadLocalConn(factory)
 
 
 def _mariadb_connector() -> Callable[..., Any]:
@@ -520,6 +548,63 @@ class _DictConn:
             finally:
                 self._cursor = None
         self._raw.close()
+
+
+class ThreadLocalConn:
+    """A ``db.Conn`` that gives every thread its own DBAPI connection.
+
+    The control connection used to be one object shared by the event loop and every
+    ``asyncio.to_thread`` job. The MariaDB connector is not thread-safe: concurrent use of
+    one connection deadlocks at C level, and a deadlock inside the interpreter's GIL state
+    freezes *every* thread -- no job timeout and no ``asyncio.wait_for`` can run, because
+    there is no event loop left to run them. (Observed in production 2026-12-23: all three
+    worker threads parked on the GIL futex inside ``_PyRuntime``.)
+
+    One connection per thread removes the sharing by construction instead of serialising
+    it behind a lock that a stuck query could hold forever. Transactions also become what
+    they always should have been: ``begin``/``commit``/``rollback`` belong to the thread
+    that issued them.
+    """
+
+    def __init__(self, factory: Callable[[], db.Conn]) -> None:
+        self._factory = factory
+        self._local = threading.local()
+        self._all: list[db.Conn] = []
+        self._lock = threading.Lock()
+
+    def _conn(self) -> db.Conn:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._factory()
+            self._local.conn = conn
+            with self._lock:
+                self._all.append(conn)
+        return conn
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        return self._conn().query(sql, params)
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        return self._conn().execute(sql, params)
+
+    def begin(self) -> None:
+        self._conn().begin()
+
+    def commit(self) -> None:
+        self._conn().commit()
+
+    def rollback(self) -> None:
+        self._conn().rollback()
+
+    def close(self) -> None:
+        """Close every connection handed out so far. Best effort: shutdown must finish."""
+        with self._lock:
+            conns, self._all = self._all, []
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - a connection that cannot close is already gone
+                pass
 
 
 class SimplePool:
@@ -589,16 +674,19 @@ def build_pool_factory(
         password = secret_for(org) if secret_for else db.tenant_password(env.tenant_db_secret.expose(), org)
 
         def open_conn() -> db.Conn:
-            return _DictConn(
-                driver(
-                    host=env.db_host,
-                    port=env.db_port,
-                    user=db.tenant_user(org),
-                    password=password,
-                    database=db.tenant_schema(org),
-                    autocommit=False,
-                )
-            )
+            kwargs: dict[str, Any] = {
+                "host": env.db_host,
+                "port": env.db_port,
+                "user": db.tenant_user(org),
+                "password": password,
+                "database": db.tenant_schema(org),
+                "autocommit": False,
+            }
+            try:
+                raw = driver(**kwargs, connect_timeout=TENANT_CONNECT_TIMEOUT_S)
+            except TypeError:  # pragma: no cover - driver signature differences
+                raw = driver(**kwargs)
+            return _DictConn(raw)
 
         pooled = SimplePool(open_conn, max_size=env.tenant_pool_max)
         cache[org] = pooled
@@ -749,6 +837,24 @@ CRON_SPECS: tuple[CronSpec, ...] = (
 
 IST_TZ = _dt.timezone(_dt.timedelta(hours=5, minutes=30), "IST")
 
+#: How long the loop waits on its own sync side calls. A timeout is a failed tick, not a
+#: frozen loop: the thread behind it cannot be killed, but it no longer holds ARQ.
+OFF_LOOP_TIMEOUT_S: float = 30.0
+#: The beat is a single SET on local Redis; if that cannot answer in seconds, the loop
+#: must not wait for it.
+BEAT_TIMEOUT_S: float = 5.0
+
+
+async def _off_loop(fn: Callable[..., Any], /, *args: Any, timeout: float) -> Any:
+    """Run one synchronous call in a worker thread, bounded.
+
+    The event loop must never execute the sync DB/Redis client itself. ``asyncio.wait_for``
+    cannot cancel a synchronous call -- it only regains control when the call yields -- so
+    a blocking call on the loop freezes every coroutine, including the one that would have
+    timed it out. Off the loop, the timeout is real and the tick always comes back.
+    """
+    return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=timeout)
+
 
 def fanout(name: str) -> Callable[..., Any]:
     """Wrap a per-org job so the scheduler can address *all* orgs fairly.
@@ -774,10 +880,16 @@ def fanout(name: str) -> Callable[..., Any]:
                 payload = {"error": "timeout"}
             except Exception as exc:  # noqa: BLE001 - a dead agent must not stall the scheduler
                 payload = {"error": type(exc).__name__}
-            redis_keys.beat(rt.keyspace(_CONTROL_ORG_KEY, {}).redis)
+            await _off_loop(redis_keys.beat, rt.keyspace(_CONTROL_ORG_KEY, {}).redis, timeout=BEAT_TIMEOUT_S)
             return {"ran": name, "orgs": 1, "results": [payload]}
-        orgs: tuple[str, ...] = (validate.org8(org8),) if org8 else tenancy.active_orgs(rt.control)
-        cursor = tenancy.read_cursor(rt.keyspace(_CONTROL_ORG_KEY, {}))
+        orgs: tuple[str, ...] = (
+            (validate.org8(org8),)
+            if org8
+            else await _off_loop(tenancy.active_orgs, rt.control, timeout=OFF_LOOP_TIMEOUT_S)
+        )
+        cursor = await _off_loop(
+            tenancy.read_cursor, rt.keyspace(_CONTROL_ORG_KEY, {}), timeout=OFF_LOOP_TIMEOUT_S
+        )
         ordered = tenancy.rotate(orgs, cursor)
         results: list[dict[str, Any]] = []
         started = rt.clock_fn()
@@ -796,12 +908,17 @@ def fanout(name: str) -> Callable[..., Any]:
             except Exception as exc:  # a dead org must not stall the fan-out
                 payload = {"org8": org, "error": type(exc).__name__}
             results.append(payload if isinstance(payload, dict) else {"org8": org, "result": str(payload)})
-        tenancy.write_cursor(rt.keyspace(_CONTROL_ORG_KEY, {}), tenancy.next_cursor(cursor, len(results), len(orgs)))
+        await _off_loop(
+            tenancy.write_cursor,
+            rt.keyspace(_CONTROL_ORG_KEY, {}),
+            tenancy.next_cursor(cursor, len(results), len(orgs)),
+            timeout=OFF_LOOP_TIMEOUT_S,
+        )
         # The beat is written last, after the pass did real work, so a loop that raises on every org
         # still goes stale: the container is up and nothing is being collected, which is the state the
         # healthcheck exists to catch. Wall clock, not rt.clock_fn — that one is monotonic and the
         # process comparing it is the healthcheck, a different process with a different baseline.
-        redis_keys.beat(rt.keyspace(_CONTROL_ORG_KEY, {}).redis)
+        await _off_loop(redis_keys.beat, rt.keyspace(_CONTROL_ORG_KEY, {}).redis, timeout=BEAT_TIMEOUT_S)
         return {"ran": name, "orgs": len(results), "results": results}
 
     _tick.__name__ = f"fanout_{name}"
@@ -866,13 +983,19 @@ JOB_FUNCTIONS: list[Any] = [*jobs.JOB_FUNCTIONS, *FANOUT_JOBS, *agents.EVENT_AGE
 
 async def on_startup(ctx: Mapping[str, Any], *, factory: Callable[[Env], jobs.Runtime] | None = None) -> jobs.Runtime:
     env = Env.from_env()
-    runtime = (factory or build_runtime)(env)
+    # Building the runtime opens DB handles, loads the model and reads the pin index:
+    # sync work that must not run on the loop, same rule as every job path.
+    builder = factory or build_runtime
+    runtime = await asyncio.to_thread(builder, env)
     ctx["rt"] = runtime
     ctx["env"] = env
-    ctx["boot"] = {"env": env.summary(), "tier2": _tier2_boot_state(env, runtime)}
+    ctx["boot"] = {
+        "env": env.summary(),
+        "tier2": await asyncio.to_thread(_tier2_boot_state, env, runtime),
+    }
     # First beat at startup so the healthcheck can treat "never" as "this consumer did not start"
     # rather than as "still warming up", which would otherwise need a start_period guess.
-    redis_keys.beat(runtime.keyspace(_CONTROL_ORG_KEY, {}).redis)
+    await asyncio.to_thread(redis_keys.beat, runtime.keyspace(_CONTROL_ORG_KEY, {}).redis)
     return runtime
 
 
@@ -894,21 +1017,26 @@ def _tier2_boot_state(env: Env, runtime: jobs.Runtime) -> dict[str, Any]:
 async def on_shutdown(ctx: Mapping[str, Any]) -> None:
     rt = ctx.get("rt")
     if isinstance(rt, jobs.Runtime):
-        closer = getattr(rt.control, "close", None)
-        if callable(closer):
-            closer()
-        pools = getattr(rt.pool_for, "cache", None)
-        if isinstance(pools, MappingABC):
-            for pool in pools.values():
-                pool_close = getattr(pool, "close", None)
-                if callable(pool_close):
-                    pool_close()
-        if rt.credentials is not None:
-            rt.credentials.forget()
-        pin = getattr(rt, "pin_index", None)
-        pin_close = getattr(pin, "close", None)
-        if callable(pin_close):
-            pin_close()
+        # Closing sockets is sync I/O; the loop has no business doing it either.
+        await asyncio.to_thread(_close_runtime, rt)
+
+
+def _close_runtime(rt: jobs.Runtime) -> None:
+    closer = getattr(rt.control, "close", None)
+    if callable(closer):
+        closer()
+    pools = getattr(rt.pool_for, "cache", None)
+    if isinstance(pools, MappingABC):
+        for pool in pools.values():
+            pool_close = getattr(pool, "close", None)
+            if callable(pool_close):
+                pool_close()
+    if rt.credentials is not None:
+        rt.credentials.forget()
+    pin = getattr(rt, "pin_index", None)
+    pin_close = getattr(pin, "close", None)
+    if callable(pin_close):
+        pin_close()
 
 
 def redis_settings(env: Env | None = None) -> Any:

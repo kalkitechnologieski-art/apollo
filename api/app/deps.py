@@ -13,6 +13,7 @@ from typing import Any, Callable
 from fastapi import Depends, Request
 
 from app.core.audit import client_ip
+from app.core.db import DbUnavailable
 from app.core.errors import ApiError, ErrorCode
 from app.core.tenancy import assert_origin_allowed
 from app.schemas.common import JobAccepted
@@ -61,7 +62,14 @@ async def optional_identity(request: Request) -> Any | None:
 
 async def tenant_repo(request: Request, principal: Any = Depends(identity)) -> TenantRepo:
     """The only tenant handle in the request path. Opens `kt_<org8>` — nothing else does."""
-    return await principal.tenant()
+    try:
+        return await principal.tenant()
+    except DbUnavailable as exc:
+        # `DbUnavailable` is the pool's transport failure, not an ApiError, so without this
+        # translation it reached the catch-all handler as a 500. A tenant database that cannot be
+        # opened is exactly the 503 the generic handler already names, and the cause stays chained
+        # for the server log while the client only sees the fixed message.
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "The workspace database is unavailable.") from exc
 
 
 def require_roles(*roles: str) -> Callable[..., Any]:

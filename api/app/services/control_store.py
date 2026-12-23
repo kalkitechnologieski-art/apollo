@@ -38,6 +38,7 @@ from typing import Any, Sequence
 
 from app.core.db import Db, epoch_to_dt, ip_bytes, to_epoch, utcnow
 from app.core.ratelimit import Bucket
+from app.core.security import b64d, b64e
 
 # ---- statement shapes ---------------------------------------------------------------------
 #
@@ -284,8 +285,11 @@ class ControlStore:
         """
         parts = _parts(sealed)
         state = "verified" if (parts and verified_at) else ("enrolled" if parts else "none")
-        await self._db.execute(USER_SET_TOTP, (state, parts[0] if parts else None, parts[1] if parts else None,
-                                               parts[2] if parts else None, user_id))
+        # Bound by name: USER_SET_TOTP lists (ct, iv, tag), which is not the order a tuple
+        # built from the envelope would arrive in.
+        await self._db.execute(USER_SET_TOTP, (state, parts["ct"] if parts else None,
+                                               parts["iv"] if parts else None,
+                                               parts["tag"] if parts else None, user_id))
 
     async def replace_recovery_codes(self, user_id: str, bundle: Any) -> None:
         """One envelope over the whole code bundle: `users` has a single `recovery_ct`."""
@@ -294,7 +298,8 @@ class ControlStore:
         if parts is None:
             await self._db.execute(USER_SET_RECOVERY, (None, None, None, user_id))
             return
-        await self._db.execute(USER_SET_RECOVERY, (parts[0], parts[1], parts[2], user_id))
+        # USER_SET_RECOVERY lists (ct, iv, tag) — bind by name, never positionally.
+        await self._db.execute(USER_SET_RECOVERY, (parts["ct"], parts["iv"], parts["tag"], user_id))
 
     async def claim_recovery_code(self, user_id: str, code_hash: str, *, open_bundle: Any,
                                   seal_bundle: Any) -> bool:
@@ -320,7 +325,7 @@ class ControlStore:
                 parts = _parts(fresh)
                 if parts is None:
                     return False
-                await self._db.execute(USER_SET_RECOVERY, (parts[0], parts[1], parts[2], user_id))
+                await self._db.execute(USER_SET_RECOVERY, (parts["ct"], parts["iv"], parts["tag"], user_id))
             else:
                 await self._db.execute(USER_SET_RECOVERY, (None, None, None, user_id))
             return True
@@ -629,7 +634,7 @@ class ControlStore:
         if not org_id or parts is None:
             raise ValueError("a credential needs an org and a complete envelope")
         await self._db.execute(CRED_INSERT, (row["id"], org_id, str(row.get("provider") or row["kind"])[:64],
-                                             str(row["kind"])[:32], parts[0], parts[1], parts[2],
+                                             str(row["kind"])[:32], parts["iv"], parts["ct"], parts["tag"],
                                              int(row.get("version") or 1), str(row.get("label", ""))[:120],
                                              row.get("created_by")))
         return {k: v for k, v in row.items() if k != "sealed"}
@@ -898,7 +903,15 @@ def _token_type(value: Any) -> str:
 def _shape_user(row: dict[str, Any], *, control_role: str | None) -> dict[str, Any]:
     out = dict(row)
     out["role"] = control_role
-    out["mfa_verified"] = str(out.get("totp_state")) == "verified"
+    state = str(out.get("totp_state") or "none")
+    # The three byte columns become the envelope dict the vault opens, under the key it reads.
+    # Without this the row is the only place a TOTP secret ever lived and nothing could open it.
+    out["totp_sealed"] = _envelope(out, "totp")
+    out["mfa_verified"] = state == "verified"
+    # `users` has no totp_verified_at column. A verified state is stamped by `updated_at`
+    # (set_totp() rewrites the row on the flip), and tenancy.py derives `mfa_pending` from
+    # this key: an enrolled-but-unverified row must stay pending, a verified one must clear.
+    out["totp_verified_at"] = to_epoch(out.get("updated_at")) if state == "verified" else None
     for column in ("email_verified_at", "last_login_at", "created_at", "updated_at", "pw_updated_at"):
         if column in out:
             out[column] = to_epoch(out.get(column))
@@ -996,13 +1009,20 @@ def _lanes(settings: dict[str, Any]) -> list[str]:
 
 def _envelope(row: dict[str, Any] | None, prefix: str) -> dict[str, Any] | None:
     """Byte columns -> the dict `Envelope.open` accepts, so `core/security.py` stays the only
-    place that knows the AES-GCM framing."""
+    place that knows the AES-GCM framing.
+
+    `users` prefixes its columns (`totp_iv`); `org_credentials` names them bare (`iv`, `ct`,
+    `tag`), so an empty prefix means the bare names, not `_iv`.
+    """
     if not row:
         return None
-    iv, ct, tag = row.get(f"{prefix}_iv"), row.get(f"{prefix}_ct"), row.get(f"{prefix}_tag")
+    names = (f"{prefix}_iv", f"{prefix}_ct", f"{prefix}_tag") if prefix else ("iv", "ct", "tag")
+    iv, ct, tag = (row.get(name) for name in names)
     if not (iv and ct and tag):
         return None
-    return {"v": "1", "iv": _b64(iv), "data": _b64(ct), "tag": _b64(tag)}
+    # b64e, never standard base64: Envelope.open() reads through b64d(), which refuses '='
+    # padding and the '+'/'/' alphabet outright.
+    return {"v": "1", "iv": _b64e(iv), "data": _b64e(ct), "tag": _b64e(tag)}
 
 
 def _hydrate_credential(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1017,8 +1037,15 @@ def _hydrate_credential(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
-def _parts(sealed: Any) -> tuple[bytes, bytes, bytes] | None:
-    """An envelope dict (base64) or a JSON string of one -> raw (iv, ct, tag) for VARBINARY."""
+def _parts(sealed: Any) -> dict[str, bytes] | None:
+    """An envelope dict (base64) or a JSON string of one -> raw bytes keyed by column name.
+
+    Keyed, never positional: `users` binds (ct, iv, tag) while `org_credentials` binds
+    (iv, ct, tag), so a tuple that crosses that boundary silently swaps the IV into the
+    ciphertext column. Decoding goes through `b64d`, the same canonical urlsafe dialect
+    `Envelope.seal` emits through `b64e`; standard base64 with padding is a different
+    alphabet and is refused, not guessed at.
+    """
     if not sealed:
         return None
     if isinstance(sealed, (bytes, bytearray)):
@@ -1037,13 +1064,12 @@ def _parts(sealed: Any) -> tuple[bytes, bytes, bytes] | None:
     if not (isinstance(iv, str) and isinstance(data, str) and isinstance(tag, str)):
         return None
     try:
-        parts = (base64.b64decode(iv, validate=True), base64.b64decode(data, validate=True),
-                 base64.b64decode(tag, validate=True))
-    except Exception:
+        parts = {"iv": b64d(iv), "ct": b64d(data), "tag": b64d(tag)}
+    except ValueError:
         return None
     # chk_credentials_iv_length / _tag_length / _ct_length are byte counts; a shape that cannot
     # satisfy them is not a credential, it is a paste, and writing it would 4025 the whole tx.
-    if len(parts[0]) != 12 or len(parts[1]) != 16 or len(parts[2]) < 16:
+    if len(parts["iv"]) != 12 or len(parts["tag"]) != 16 or len(parts["ct"]) < 16:
         return None
     return parts
 
@@ -1054,9 +1080,9 @@ def _first_bundle_item(bundle: Any) -> Any:
     return bundle
 
 
-def _b64(value: Any) -> str:
+def _b64e(value: Any) -> str:
     raw = bytes(value) if isinstance(value, (bytes, bytearray)) else str(value).encode("utf-8")
-    return base64.b64encode(raw).decode("ascii")
+    return b64e(raw)
 
 
 def _algo(envelope: str) -> str:

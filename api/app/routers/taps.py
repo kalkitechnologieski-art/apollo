@@ -28,13 +28,15 @@ from app.services.ports import TenantRepo
 
 router = APIRouter(prefix="/taps", tags=["taps"])
 
-_DECIDABLE = ("pending",)
+_DECIDABLE = ("staged",)
 
 
 @router.get("", response_model=list[TapOut], openapi_extra=profile(PROFILE_SESSION_READ))
 async def list_taps(request: Request, principal: Any = Depends(identity), repo: TenantRepo = Depends(tenant_repo),
-                    status: str | None = Query(default=None, pattern=r"^(pending|approved|rejected|consumed|expired)$"),
+                    status: str | None = Query(default=None,
+                                              pattern=r"^(staged|pending|approved|rejected|consumed|expired)$"),
                     limit: int = Query(default=50, ge=1, le=200)) -> list[TapOut]:
+    """`pending` is accepted as an alias for the DDL's `staged`; the answer always uses the DDL word."""
     return [_tap(r) for r in await repo.list_taps(status, limit)]
 
 
@@ -62,7 +64,7 @@ async def approve_tap(request: Request, tap_id: str, body: TapDecisionRequest,
     now = int(time.time())
     updated = await repo.set_tap(tap_id, {"status": "approved", "decided_by": principal.user_id,
                                           "capability_hash": sha256_hex(token), "expires_at": now + 60,
-                                          "from_status": "pending"})
+                                          "from_status": "staged"})
     if updated is None:
         raise ApiError(409, ErrorCode.CONFLICT, "That request was already decided.")
     await svc.audit.record(request, action="tap.approve", target=tap_id, actor=principal.user_id, org8=repo.org8,
@@ -79,7 +81,7 @@ async def reject_tap(request: Request, tap_id: str, body: TapDecisionRequest,
     await _decidable(repo, tap_id)
     updated = await repo.set_tap(tap_id, {"status": "rejected", "decided_by": principal.user_id,
                                          "capability_hash": None, "expires_at": int(time.time()),
-                                         "from_status": "pending"})
+                                         "from_status": "staged"})
     if updated is None:
         raise ApiError(409, ErrorCode.CONFLICT, "That request was already decided.")
     await svc.audit.record(request, action="tap.reject", target=tap_id, actor=principal.user_id, org8=repo.org8,
@@ -139,7 +141,7 @@ async def _decidable(repo: TenantRepo, tap_id: str) -> dict[str, Any]:
         raise ApiError(409, ErrorCode.CONFLICT, "That request was already decided.")
     if int(row.get("expires_at") or 0) <= int(time.time()):
         await repo.set_tap(tap_id, {"status": "expired", "decided_by": None, "capability_hash": None,
-                                    "expires_at": int(time.time()), "from_status": "pending"})
+                                    "expires_at": int(time.time()), "from_status": "staged"})
         raise ApiError(409, ErrorCode.CAPABILITY_EXPIRED, "That request expired before it was decided.")
     return row
 
@@ -148,7 +150,7 @@ def _tap(row: dict[str, Any]) -> TapOut:
     capability = row.get("capability")
     return TapOut(id=str(row.get("id", ""))[:64], action=str(row.get("action", ""))[:60],
                   method=str(row.get("method") or "POST"), path=str(row.get("path", ""))[:200],
-                  lane=str(row.get("lane") or "manual"), status=str(row.get("status") or "pending"),
+                  lane=str(row.get("lane") or "manual"), status=str(row.get("status") or "staged"),
                   body_hash=str(row.get("body_hash") or ""), size=int(row.get("size") or 0),
                   note=(str(row["note"])[:400] if row.get("note") else None),
                   requested_by=(str(row["requested_by"])[:64] if row.get("requested_by") else None),

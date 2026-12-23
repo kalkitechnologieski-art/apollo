@@ -28,7 +28,17 @@ const codeSchema = z.object({ code: z.string().regex(/^\d{6}$/, 'Codes are six d
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<p className="text-sm text-muted">Loading the sign-in form.</p>}>
+    <Suspense
+      fallback={
+        <div role="status" className="space-y-4">
+          <span className="kk-skeleton block h-6 w-2/3" />
+          <span className="kk-skeleton block h-4 w-full" />
+          <span className="kk-skeleton block h-9 w-full" />
+          <span className="kk-skeleton block h-9 w-full" />
+          <span className="kk-skeleton block h-10 w-full" />
+        </div>
+      }
+    >
       <LoginFlow />
     </Suspense>
   );
@@ -125,7 +135,11 @@ function LoginFlow() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-xl text-parchment">
+        <p className="kk-label mb-2 flex items-center gap-2">
+          <span aria-hidden className="h-px w-6 bg-silver-500/60" />
+          {state.kind === 'awaiting_totp' ? 'Second factor' : 'Secure sign in'}
+        </p>
+        <h1 className="text-xl tracking-[-0.01em] text-parchment">
           {state.kind === 'awaiting_totp' ? 'Two-step check' : 'Sign in to your workspace'}
         </h1>
         <p className="mt-1 text-sm text-muted">
@@ -148,7 +162,7 @@ function LoginFlow() {
           action={
             <Link
               href="/verify"
-              className="text-sm text-gold-500 underline underline-offset-2 hover:text-gold-300"
+              className="ux3-link text-sm text-silver-300 hover:text-silver-100"
             >
               Open the verification screen
             </Link>
@@ -157,7 +171,7 @@ function LoginFlow() {
       ) : null}
 
       {locked ? (
-        <div className="rounded-[var(--radius-md)] border border-verdict-warn/50 bg-verdict-warn/10 p-3.5">
+        <div className="rounded-[var(--radius-lg)] border border-verdict-warn/40 bg-verdict-warn/[0.06] p-4">
           <p className="text-sm text-parchment">
             Too many attempts. {state.reason === 'ip' ? 'This device' : 'This account'} is paused for{' '}
             <span className="kk-num">{Math.ceil(state.retryAfterSeconds / 60)}</span> minutes.
@@ -216,7 +230,10 @@ function LoginFlow() {
           </Field>
 
           {error ? (
-            <p role="alert" className="text-sm text-verdict-no">
+            <p
+              role="alert"
+              className="rounded-[var(--radius-md)] border border-verdict-no/40 bg-verdict-no/[0.07] px-3 py-2 text-sm text-verdict-no"
+            >
               {error}
             </p>
           ) : null}
@@ -226,10 +243,10 @@ function LoginFlow() {
           </Button>
 
           <div className="flex items-center justify-between text-sm">
-            <Link href="/reset" className="text-muted hover:text-parchment">
+            <Link href="/reset" className="text-muted transition-colors hover:text-parchment">
               Forgot password
             </Link>
-            <Link href="/request-access" className="text-gold-500 hover:text-gold-300">
+            <Link href="/request-access" className="ux3-link text-silver-300 hover:text-silver-100">
               Request access
             </Link>
           </div>
@@ -258,7 +275,10 @@ function LoginFlow() {
           </Field>
 
           {error ? (
-            <p role="alert" className="text-sm text-verdict-no">
+            <p
+              role="alert"
+              className="rounded-[var(--radius-md)] border border-verdict-no/40 bg-verdict-no/[0.07] px-3 py-2 text-sm text-verdict-no"
+            >
               {error}
             </p>
           ) : null}
@@ -327,10 +347,10 @@ function normalise(response: unknown): NormalisedChallenge {
 
 function Notice({ title, body, action }: { title: string; body: string; action?: React.ReactNode }) {
   return (
-    <div className="rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 p-3.5">
+    <div className="kk-panel space-y-1 border-obsidian-600 p-3.5">
       <p className="text-sm font-medium text-parchment">{title}</p>
-      <p className="mt-1 text-sm text-muted">{body}</p>
-      {action ? <div className="mt-2">{action}</div> : null}
+      <p className="text-sm text-muted">{body}</p>
+      {action ? <div className="pt-1">{action}</div> : null}
     </div>
   );
 }

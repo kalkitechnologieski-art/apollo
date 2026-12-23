@@ -29,7 +29,10 @@ export function EmptyState({
       )}
     >
       {icon ? (
-        <span aria-hidden className="mb-0.5 text-gold-600">
+        <span
+          aria-hidden
+          className="mb-1 grid size-8 place-items-center rounded-[var(--radius-md)] border kk-hairline bg-obsidian-900 text-silver-400"
+        >
           {icon}
         </span>
       ) : null}
@@ -41,11 +44,15 @@ export function EmptyState({
 }
 
 /** A read the gateway does not expose yet. Honest, and never a crash. */
-export function MissingRead({ what, gapId }: { what: string; gapId: string }) {
+export function MissingRead({ what, gapId }: { what: string; gapId?: string }) {
   return (
     <EmptyState
       title={`${what} is not available from this gateway build`}
-      nextStep={`The console asks for it at a path the contract does not document (${gapId}). Nothing was invented in its place — the moment the read lands, this panel fills.`}
+      nextStep={
+        gapId
+          ? `The console asks for it at a path the contract does not document (${gapId}). Nothing was invented in its place — the moment the read lands, this panel fills.`
+          : 'The gateway answered that this read does not exist yet. Nothing was invented in its place — the moment it lands, this panel fills.'
+      }
     />
   );
 }

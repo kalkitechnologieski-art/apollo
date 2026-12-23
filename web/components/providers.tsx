@@ -106,13 +106,17 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
       isPlatformAdmin: me?.role === 'platform_admin',
       impersonating: me?.impersonation ?? null,
       brand: brandQuery.data ?? null,
+      brandError: brandQuery.isError,
+      retryBrand: () => {
+        void brandQuery.refetch();
+      },
       reload: () => {
         void api.auth.me().then(applyMe).catch(() => setMe(null));
       },
       signOut,
       applyMe,
     }),
-    [applyMe, brandQuery.data, me, settled, signOut],
+    [applyMe, brandQuery.data, brandQuery.isError, brandQuery.refetch, me, settled, signOut],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

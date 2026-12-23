@@ -9,6 +9,10 @@ export interface SessionValue {
   isPlatformAdmin: boolean;
   impersonating: Impersonation | null;
   brand: OrgBrand | null;
+  /** True when GET /org/brand failed. The shell keeps working with the org8 fallback. */
+  brandError: boolean;
+  /** Re-runs the brand read. The only recovery the shell can offer for a 500. */
+  retryBrand: () => void;
   /** Reload after login, org switch or impersonation change. */
   reload: () => void;
   signOut: () => Promise<void>;

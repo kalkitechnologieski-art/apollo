@@ -4,17 +4,19 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { ArrowUpRight, CircleDashed, ShieldCheck, Zap } from 'lucide-react';
 import { api } from '../../lib/api';
-import { ago, clock, num } from '../../lib/format';
+import { clock, duration, num } from '../../lib/format';
 import { useKalkiSse } from '../../hooks/use-kalki-sse';
 import { usePermission, useSession } from '../../hooks/use-permission';
 import { ActionButton } from '../../components/action-button';
 import { PageHeader, Panel } from '../../components/page-header';
 import { EmptyState, MissingRead } from '../../components/empty-state';
 import { StatusPill, statusFor } from '../../components/status-pill';
+import { WidgetBoundary } from '../../components/widget-boundary';
 import { Button } from '../../components/ui/button';
 import { CardSkeleton } from '../../components/ui/skeleton';
 import { Ticker } from '../../components/ui/ticker';
 import { clsx } from 'clsx';
+import type { OpsHealth } from '../../types/api';
 
 const FUNNEL = [
   { key: 'consumers_found', label: 'Found', href: '/leads', note: 'new consumers today' },
@@ -25,7 +27,7 @@ const FUNNEL = [
 ] as const;
 
 export default function OverviewPage() {
-  const { brand, me } = useSession();
+  const { brand, brandError, me, retryBrand } = useSession();
   const { can } = usePermission();
   const { counts, state } = useKalkiSse({ enabled: true });
 
@@ -42,6 +44,9 @@ export default function OverviewPage() {
   const staged = (taps.data?.items ?? []).filter((tap) => tap.status === 'staged');
   const running = (jobs.data?.items ?? []).filter((job) => job.status === 'running' || job.status === 'queued');
   const max = Math.max(1, today?.consumers_found ?? 1);
+  // Captured before JSX narrowing: React Query's success result types data as always present,
+  // so an `!health.data` guard narrows the result itself to never inside that branch.
+  const refetchHealth = () => void health.refetch();
 
   return (
     <div className="ux-stagger space-y-5">
@@ -55,6 +60,14 @@ export default function OverviewPage() {
               live events: {num(counts.new_consumer)} found · {num(counts.job_update)} job updates
             </span>
             <span className="text-2xs text-muted">stream {state}</span>
+            {brandError ? (
+              <span className="text-2xs text-verdict-warn">
+                workspace name unavailable{' '}
+                <button type="button" className="underline underline-offset-2 hover:text-parchment" onClick={retryBrand}>
+                  retry
+                </button>
+              </span>
+            ) : null}
           </>
         }
         actions={
@@ -65,6 +78,7 @@ export default function OverviewPage() {
         }
       />
 
+      <WidgetBoundary what="Today’s funnel" onRetry={() => void counters.refetch()}>
       <section className="kk-panel overflow-hidden">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b kk-hairline px-4 py-2.5">
           <h2 className="text-sm font-medium text-parchment">Today’s funnel</h2>
@@ -134,8 +148,10 @@ export default function OverviewPage() {
           </ol>
         )}
       </section>
+      </WidgetBoundary>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <WidgetBoundary what="Approvals waiting" onRetry={() => void taps.refetch()}>
         <Panel
           title="Approvals waiting"
           hint={staged.length === 0 ? 'No action can leave the platform right now.' : 'Each one expires on its own after 60 seconds.'}
@@ -148,16 +164,20 @@ export default function OverviewPage() {
           {taps.isPending ? (
             <CardSkeleton lines={2} />
           ) : taps.isError ? (
-            <EmptyState
-              size="sm"
-              title="The approval queue could not be loaded"
-              nextStep="Retry the read before assuming nothing is waiting: an empty list and a failed list look the same otherwise."
-              action={
-                <Button size="xs" onClick={() => void taps.refetch()}>
-                  Try again
-                </Button>
-              }
-            />
+            isNotFound(taps.error) ? (
+              <MissingRead what="The approval queue" />
+            ) : (
+              <EmptyState
+                size="sm"
+                title="The approval queue could not be loaded"
+                nextStep="Retry the read before assuming nothing is waiting: an empty list and a failed list look the same otherwise."
+                action={
+                  <Button size="xs" onClick={() => void taps.refetch()}>
+                    Try again
+                  </Button>
+                }
+              />
+            )
           ) : staged.length === 0 ? (
             <EmptyState
               size="sm"
@@ -186,7 +206,9 @@ export default function OverviewPage() {
             </ul>
           )}
         </Panel>
+        </WidgetBoundary>
 
+        <WidgetBoundary what="Jobs running" onRetry={() => void jobs.refetch()}>
         <Panel
           title="Jobs running"
           hint="Enrichment and verification queue. The memory guard stops a job before it can take the box."
@@ -242,8 +264,10 @@ export default function OverviewPage() {
             </ul>
           )}
         </Panel>
+        </WidgetBoundary>
       </div>
 
+      <WidgetBoundary what="Platform lanes" onRetry={refetchHealth}>
       <Panel title="Platform lanes" hint="Collector health for this workspace.">
         {health.isPending ? (
           <CardSkeleton lines={2} />
@@ -262,33 +286,69 @@ export default function OverviewPage() {
               }
             />
           )
+        ) : !health.data ? (
+          <EmptyState
+            size="sm"
+            title="Lane health answered without a body"
+            nextStep="An empty health response is not a healthy one. Retry the read."
+            action={
+              <Button size="xs" onClick={refetchHealth}>
+                Try again
+              </Button>
+            }
+          />
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              { label: 'Gateway', value: health.data.api },
-              { label: 'Worker', value: health.data.worker },
-              { label: 'Database', value: health.data.db },
-              { label: 'Queue depth', value: String(health.data.queue_depth) },
-            ].map((cell) => (
-              <div key={cell.label} className="border kk-hairline rounded-[var(--radius-md)] bg-obsidian-950/50 px-3 py-2.5">
-                <p className="kk-label">{cell.label}</p>
-                <p className={clsx('mt-1 text-md', statusFor(cell.value).tone === 'bad' ? 'text-verdict-no' : 'text-parchment')}>
-                  {cell.label === 'Queue depth' ? <span className="kk-num">{cell.value}</span> : statusFor(cell.value).label}
-                </p>
-              </div>
-            ))}
-            <p className="kk-num text-2xs text-muted sm:col-span-2 lg:col-span-4">
-              Memory {num(health.data.mem_used_mb)} of {num(health.data.mem_limit_mb)} MB · lanes{' '}
-              {health.data.collector_lanes.map((lane) => `${lane.platform} ${lane.state}`).join(', ')} · updated{' '}
-              {ago(new Date().toISOString())}
-            </p>
-          </div>
+          <HealthGrid data={health.data} />
         )}
       </Panel>
+      </WidgetBoundary>
     </div>
   );
 }
 
 function isNotFound(error: unknown): boolean {
   return (error as { status?: number } | null)?.status === 404;
+}
+
+/**
+ * GET /ops/health answers the contract's HealthOut: an overall state and a named checks map.
+ * Every field is read as optional so a partial payload renders "Unknown" rather than throwing
+ * (the old panel assumed flat api/worker/db fields the gateway never sends).
+ */
+function HealthGrid({ data }: { data: OpsHealth }) {
+  const checks = Object.entries(data.checks ?? {});
+  const note = healthNote(data);
+  return (
+    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <HealthCell label="Overall" value={data.state} />
+      {checks.map(([name, value]) => (
+        <HealthCell key={name} label={humanize(name)} value={value} />
+      ))}
+      {note ? <p className="kk-num text-2xs text-muted sm:col-span-2 lg:col-span-4">{note}</p> : null}
+    </div>
+  );
+}
+
+function HealthCell({ label, value }: { label: string; value: string | null | undefined }) {
+  const status = statusFor(value);
+  return (
+    <div className="border kk-hairline rounded-[var(--radius-md)] bg-obsidian-950/50 px-3 py-2.5">
+      <p className="kk-label">{label}</p>
+      <p className={clsx('mt-1 text-md', status.tone === 'bad' ? 'text-verdict-no' : 'text-parchment')}>{status.label}</p>
+    </div>
+  );
+}
+
+function humanize(name: string | null | undefined): string {
+  const text = name === null || name === undefined ? '' : String(name).trim();
+  if (!text) return 'Check';
+  return text.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function healthNote(data: OpsHealth): string {
+  const parts: string[] = [];
+  if (data.version) parts.push(`build ${data.version}`);
+  const uptime = data.limits?.uptime_s;
+  if (typeof uptime === 'number') parts.push(`up ${duration(uptime)}`);
+  return parts.join(' · ');
 }
