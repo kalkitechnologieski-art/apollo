@@ -101,11 +101,18 @@ export interface BrowserAuthSession {
   city?: string | null;
 }
 
+/** POST /auth/totp/enroll (201) - the otpauth URI arrives as text; the gateway renders no QR image. */
 export interface TotpEnrollment {
   secret: string;
-  otpauth_uri: string;
-  qr_png_data_url?: string;
+  otpauth: string;
   recovery_codes: string[];
+  /** Accepted code steps either side of now (1 = the current and adjacent 30 s windows). */
+  window: number;
+  algorithm: string;
+  digits: number;
+  period: number;
+  /** Gateway sentence: the codes are shown once and enrolment completes after a verify. */
+  note: string;
 }
 
 export interface OrgRequestResult {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useState } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -24,7 +24,7 @@ const passwordSchema = z.object({
   password: z.string().min(1, 'Enter your password.'),
 });
 
-const codeSchema = z.object({ code: z.string().regex(/^\d{6}$/, 'Codes are six digits.') });
+const codeSchema = z.object({ code: z.string().min(6, 'Enter the six-digit code or a recovery code.') });
 
 export default function LoginPage() {
   return (
@@ -52,7 +52,7 @@ function LoginFlow() {
   const [attempts, setAttempts] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [challengeToken, setChallengeToken] = useState('');
+  const pending = useRef<{ email: string; password: string }>({ email: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
 
   const passwordForm = useForm<z.input<typeof passwordSchema>>({
@@ -72,6 +72,7 @@ function LoginFlow() {
   };
 
   const onPassword = async ({ email, password }: z.input<typeof passwordSchema>) => {
+    pending.current = { email, password };
     setBusy(true);
     setError(null);
     send({ type: 'submit_password' });
@@ -82,7 +83,6 @@ function LoginFlow() {
         await land(challenge.session?.access_token_expiry);
         return;
       }
-      setChallengeToken(challenge.challengeToken);
       send({
         type: 'password_accepted',
         needs: challenge.needs,
@@ -91,6 +91,11 @@ function LoginFlow() {
       seedCsrfToken(challenge.csrfToken ?? null);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'unknown';
+      if (code === 'mfa_required') {
+        setError(null);
+        send({ type: 'password_accepted', needs: 'totp', challengeToken: '' });
+        return;
+      }
       setError(failureCopy(code, err instanceof ApiError ? (err.retryAfterSeconds ?? undefined) : undefined));
       send({ type: 'password_rejected', code, retryAfterSeconds: err instanceof ApiError ? (err.retryAfterSeconds ?? undefined) : undefined });
       passwordForm.setValue('password', '');
@@ -103,7 +108,8 @@ function LoginFlow() {
     setBusy(true);
     setError(null);
     try {
-      const response = await api.auth.totpVerify({ code, challenge_token: challengeToken || undefined });
+      const factor = /^\d{6}$/.test(code) ? { totp: code } : { recovery: code };
+      const response = await api.auth.login({ ...pending.current, ...factor });
       const challenge = normalise(response);
       if (challenge.state === 'authenticated') {
         send({ type: 'code_accepted' });
@@ -258,7 +264,7 @@ function LoginFlow() {
           <Field
             label="Authenticator code"
             required
-            hint="Six digits, valid for 30 seconds."
+            hint="Six digits from your app, or one recovery code."
             error={codeForm.formState.errors.code?.message}
           >
             {(id) => (
@@ -266,7 +272,7 @@ function LoginFlow() {
                 id={id}
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                maxLength={6}
+                maxLength={16}
                 className="kk-num text-lg tracking-[0.35em]"
                 invalid={Boolean(codeForm.formState.errors.code)}
                 {...codeForm.register('code')}

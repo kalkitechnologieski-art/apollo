@@ -83,7 +83,11 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
         body: 'Sign in again to continue. Nothing you staged was sent.',
         ttlMs: 12_000,
       });
-      router.replace(`/login?next=${encodeURIComponent(pathname ?? '/')}`);
+      const here = pathname ?? '/';
+      const onPublicAuthScreen = ['/login', '/reset', '/verify', '/request-access', '/mfa'].some(
+        (p) => here === p || here.startsWith(`${p}/`) || here.startsWith(`${p}?`),
+      );
+      if (!onPublicAuthScreen) router.replace(`/login?next=${encodeURIComponent(here)}`);
     });
     return off;
   }, [pathname, router]);

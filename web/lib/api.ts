@@ -377,23 +377,30 @@ export type LeadSearchQuery = {
 
 export const api = {
   auth: {
-    login: (body: { email: string; password: string }) =>
-      request<LoginTicket | LoginChallenge>('POST', '/auth/login', { body }),
-    totpVerify: (body: { code: string; challenge_token?: string; recovery_code?: string }) =>
+    login: (body: { email: string; password: string; totp?: string; recovery?: string }) =>
+      request<LoginTicket | LoginChallenge>('POST', '/auth/login', {
+        body: {
+          identifier: body.email,
+          password: body.password,
+          ...(body.totp ? { totp: body.totp } : {}),
+          ...(body.recovery ? { recovery: body.recovery } : {}),
+        },
+      }),
+    totpVerify: (body: { code: string; recovery?: string }) =>
       request<LoginChallenge>('POST', '/auth/totp/verify', { body }),
-    totpEnroll: () => request<TotpEnrollment>('POST', '/auth/totp/enroll', { body: {} }),
+    totpEnroll: (body: { password: string }) => request<TotpEnrollment>('POST', '/auth/totp/enroll', { body }),
     me: () => request<AuthMe>('GET', '/auth/me'),
     refresh: () => request<AuthSession>('POST', '/auth/refresh', { body: {} }),
     logout: () => request<null>('POST', '/auth/logout', { body: {} }),
     requestAccess: (body: {
-      org_name: string;
-      domain: string;
-      full_name: string;
       email: string;
-      note: string;
-    }) => request<{ request_id: string; status: string }>('POST', '/auth/request-access', { body }),
-    verifyEmail: (body: { token?: string; resend?: boolean }) =>
-      request<{ status: string }>('POST', '/auth/verify-email', { body }),
+      org_name: string;
+      display_name: string;
+      password: string;
+      note?: string;
+    }) => request<{ received: boolean; state: string; message: string }>('POST', '/auth/request-access', { body }),
+    verifyEmail: (body: { token: string }) =>
+      request<{ ok: boolean; message: string }>('POST', '/auth/verify-email', { body }),
     /** Gap G11 — a self-serve status read for /auth/request-access is not in §5. */
     requestStatus: (query: { request_id?: string; email?: string }) =>
       request<{ status: string; decided_at?: string | null; reviewer_note?: string }>('GET', '/auth/request-status', {

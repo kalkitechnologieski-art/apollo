@@ -6,7 +6,6 @@ import { useState } from 'react';
 import { Copy, QrCode, TriangleAlert } from 'lucide-react';
 import { ApiError, api } from '../../../lib/api';
 import { useSession } from '../../../hooks/use-permission';
-import { ActionButton } from '../../../components/action-button';
 import { Button } from '../../../components/ui/button';
 import { Field, TextInput } from '../../../components/ui/field';
 import { StatusPill } from '../../../components/status-pill';
@@ -18,20 +17,26 @@ const RECOVERY_NOTICE =
 export default function MfaPage() {
   const router = useRouter();
   const { me, applyMe } = useSession();
+  const [password, setPassword] = useState('');
   const [enrollment, setEnrollment] = useState<TotpEnrollment | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<'secret' | 'codes' | null>(null);
+  const [copied, setCopied] = useState<'secret' | 'otpauth' | 'codes' | null>(null);
 
   const start = async () => {
+    if (!password) {
+      setError('Enter your password first — the gateway checks it before issuing a secret.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const result = await api.auth.totpEnroll();
+      const result = await api.auth.totpEnroll({ password });
       setEnrollment(result);
       setRevealed(true);
+      setPassword('');
     } catch (err) {
       setError(err instanceof ApiError ? err.plain : 'The gateway would not issue a setup secret.');
     } finally {
@@ -47,6 +52,7 @@ export default function MfaPage() {
     setBusy(true);
     setError(null);
     try {
+      // TotpVerifyRequest forbids extra fields: exactly {code} or {recovery}.
       await api.auth.totpVerify({ code });
       const fresh = await api.auth.me().catch(() => null);
       if (fresh) applyMe(fresh);
@@ -58,7 +64,7 @@ export default function MfaPage() {
     }
   };
 
-  const copy = async (value: string, kind: 'secret' | 'codes') => {
+  const copy = async (value: string, kind: 'secret' | 'otpauth' | 'codes') => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
@@ -98,7 +104,24 @@ export default function MfaPage() {
               Turning it on issues a secret and ten single-use recovery codes. Nothing changes until you confirm a
               code from your app.
             </p>
-            <Button variant="primary" size="md" pending={busy} onClick={() => void start()}>
+            <Field
+              label="Confirm your password to turn on two-step"
+              hint="The gateway re-checks your password before it issues a new secret."
+            >
+              {(id) => (
+                <TextInput
+                  id={id}
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') void start();
+                  }}
+                />
+              )}
+            </Field>
+            <Button variant="primary" size="md" pending={busy} disabled={!password} onClick={() => void start()}>
               Turn on two-step
             </Button>
           </>
@@ -106,20 +129,12 @@ export default function MfaPage() {
           <ol className="space-y-5">
             <li>
               <h2 className="kk-label mb-2">1 · Add the account to your authenticator</h2>
-              {enrollment.qr_png_data_url ? (
-                // The gateway renders the QR so this console never computes a TOTP secret client-side.
-                <img
-                  src={enrollment.qr_png_data_url}
-                  alt="QR code for your authenticator app"
-                  className="size-40 rounded-[var(--radius-md)] border kk-hairline bg-parchment p-2"
-                />
-              ) : (
-                <p className="flex items-center gap-2 text-sm text-muted">
-                  <QrCode className="size-4" aria-hidden />
-                  This gateway returns a setup key only. Use the key below in your app.
-                </p>
-              )}
-              <div className="mt-2.5 flex items-center gap-2">
+              <p className="mb-2.5 flex items-start gap-2 text-sm text-muted">
+                <QrCode className="mt-0.5 size-4 shrink-0" aria-hidden />
+                This gateway returns the setup URI as text, not a QR image. Paste the URI into your app, or type
+                the setup key.
+              </p>
+              <div className="flex items-center gap-2">
                 <code className="kk-num flex-1 break-all rounded-[var(--radius-sm)] border kk-hairline bg-obsidian-950 px-2.5 py-2 text-sm text-parchment">
                   {enrollment.secret}
                 </code>
@@ -127,6 +142,18 @@ export default function MfaPage() {
                   {copied === 'secret' ? 'Setup key copied' : 'Copy setup key'}
                 </Button>
               </div>
+              <div className="mt-2 flex items-start gap-2">
+                <code className="flex-1 break-all rounded-[var(--radius-sm)] border kk-hairline bg-obsidian-950 px-2.5 py-2 text-xs text-parchment-dim">
+                  {enrollment.otpauth}
+                </code>
+                <Button icon={<Copy className="size-3.5" aria-hidden />} onClick={() => void copy(enrollment.otpauth, 'otpauth')}>
+                  {copied === 'otpauth' ? 'URI copied' : 'Copy URI'}
+                </Button>
+              </div>
+              <p className="mt-2 text-xs text-muted">
+                {enrollment.algorithm.toUpperCase()} · {enrollment.digits} digits · {enrollment.period}s period ·
+                accepts ±{enrollment.window} step{enrollment.window === 1 ? '' : 's'}
+              </p>
             </li>
 
             <li>
@@ -135,13 +162,19 @@ export default function MfaPage() {
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
                 {RECOVERY_NOTICE}
               </p>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                {enrollment.recovery_codes.map((value) => (
-                  <code key={value} className="kk-num rounded-[var(--radius-sm)] border kk-hairline bg-obsidian-950 px-2 py-1.5 text-2xs text-parchment-dim">
-                    {value}
-                  </code>
-                ))}
-              </div>
+              {revealed ? (
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  {enrollment.recovery_codes.map((value) => (
+                    <code key={value} className="kk-num rounded-[var(--radius-sm)] border kk-hairline bg-obsidian-950 px-2 py-1.5 text-2xs text-parchment-dim">
+                      {value}
+                    </code>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-[var(--radius-md)] border kk-hairline bg-obsidian-950 px-3 py-2 text-xs text-muted">
+                  Codes hidden. Show them again before you leave this screen.
+                </p>
+              )}
               <div className="mt-2.5 flex items-center gap-2">
                 <Button
                   icon={<Copy className="size-3.5" aria-hidden />}
@@ -153,11 +186,7 @@ export default function MfaPage() {
                   {revealed ? 'Hide the codes' : 'Show the codes again'}
                 </Button>
               </div>
-              {!revealed ? (
-                <p className="mt-2 text-xs text-faint">
-                  Hidden on this screen only. They stop being readable the moment you leave it.
-                </p>
-              ) : null}
+              <p className="mt-2 text-xs text-muted">{enrollment.note}</p>
             </li>
 
             <li>
@@ -182,8 +211,7 @@ export default function MfaPage() {
                 </Button>
               </div>
               <p className="mt-2 text-xs text-muted">
-                Or scan it later — <span className="kk-num">POST /auth/totp/verify</span> accepts any code from this
-                secret.
+                Enrolment completes the moment the gateway accepts one code from this secret.
               </p>
             </li>
           </ol>
@@ -198,16 +226,6 @@ export default function MfaPage() {
           </p>
         ) : null}
       </div>
-
-      {me?.mfa_enrolled ? (
-        <div className="kk-panel flex flex-wrap items-center justify-between gap-3 p-5">
-          <div>
-            <p className="text-sm text-parchment">Two-step is on for {me.email}</p>
-            <p className="mt-0.5 text-xs text-muted">Generating a new secret invalidates the old one and the codes you hold.</p>
-          </div>
-          <ActionButton action="auth.enrollMfa" onDone={() => setEnrollment(null)} />
-        </div>
-      ) : null}
     </div>
   );
 }

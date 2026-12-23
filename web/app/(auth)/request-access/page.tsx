@@ -6,38 +6,47 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ApiError, api } from '../../../lib/api';
 import { REQUEST_ACK } from '../../../lib/auth-state';
-import { ActionButton } from '../../../components/action-button';
 import { Button } from '../../../components/ui/button';
 import { Field, TextArea, TextInput } from '../../../components/ui/field';
 
+// Mirrors RequestAccessRequest: {email, org_name, display_name, password, note?}. The work
+// domain is not a field the gateway accepts - it is derived from the email address.
 const schema = z.object({
-  org_name: z.string().min(2, 'Give the organisation name as your team writes it.'),
-  domain: z
-    .string()
-    .min(3, 'Give your work domain, for example acme.in.')
-    .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i, 'That does not look like a domain.'),
-  full_name: z.string().min(2, 'Your name, as it should appear in the audit trail.'),
+  org_name: z.string().min(2, 'Give the organisation name as your team writes it.').max(120, 'Keep the name under 120 characters.'),
+  display_name: z.string().min(2, 'Your name, as it should appear in the audit trail.').max(80, 'Keep your name under 80 characters.'),
   email: z.string().email('Use your work address so the invite reaches the right person.'),
-  note: z.string().max(600, 'Keep it under 600 characters.').optional(),
+  password: z.string().min(12, 'Use at least 12 characters.'),
+  note: z.string().max(400, 'Keep it under 400 characters.').optional(),
 });
 
 export default function RequestAccessPage() {
-  const [submitted, setSubmitted] = useState<{ requestId: string; status: string } | null>(null);
+  const [submitted, setSubmitted] = useState<{ orgName: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const form = useForm<z.input<typeof schema>>({
     resolver: zodResolver(schema),
-    defaultValues: { org_name: '', domain: '', full_name: '', email: '', note: '' },
+    defaultValues: { org_name: '', display_name: '', email: '', password: '', note: '' },
   });
 
   const onSubmit = async (values: z.input<typeof schema>) => {
     setError(null);
+    const payload = {
+      email: values.email.trim().toLowerCase(),
+      org_name: values.org_name.trim(),
+      display_name: values.display_name.trim(),
+      password: values.password,
+      ...(values.note && values.note.trim() ? { note: values.note.trim() } : {}),
+    };
     try {
-      const result = await api.auth.requestAccess({ ...values, note: values.note ?? '' });
-      setSubmitted({ requestId: result.request_id, status: result.status });
+      await api.auth.requestAccess(payload);
+      setSubmitted({ orgName: payload.org_name });
     } catch (err) {
-      setError(err instanceof ApiError ? err.plain : 'The request did not reach the gateway.');
-    } finally {
-      form.setValue('email', values.email);
+      if (err instanceof ApiError && err.code === 'password_weak') {
+        // The one refusal the gateway is allowed to be specific about - it says nothing
+        // about whether the address exists.
+        form.setError('password', { message: err.plain });
+      } else {
+        setError(err instanceof ApiError ? err.plain : 'The request did not reach the gateway.');
+      }
     }
   };
 
@@ -54,31 +63,14 @@ export default function RequestAccessPage() {
         </header>
 
         <dl className="kk-panel divide-y kk-hairline text-sm">
-          <Row label="Reference" value={<span className="kk-num">{submitted.requestId}</span>} />
-          <Row
-            label="State"
-            value={
-              submitted.status === 'pending'
-                ? 'Waiting for a KALKI administrator'
-                : submitted.status === 'active'
-                  ? 'Approved — sign in when your invite arrives'
-                  : submitted.status
-            }
-          />
-          <Row label="Workspace" value={form.getValues('org_name')} />
+          <Row label="State" value="Waiting for a KALKI administrator" />
+          <Row label="Workspace" value={submitted.orgName} />
         </dl>
 
-        <div className="space-y-2">
-          <ActionButton
-            action="auth.requestStatus"
-            query={{ request_id: submitted.requestId }}
-            invalidate={[['auth', 'request-status']]}
-          />
-          <p className="text-xs text-muted">
-            Approval provisions a separate database for your organisation. It is not automatic, and nothing is
-            created until an administrator taps approve.
-          </p>
-        </div>
+        <p className="text-xs text-muted">
+          Approval provisions a separate database for your organisation. It is not automatic, and nothing is
+          created until an administrator approves. The invite goes to the work address you gave.
+        </p>
 
         <p className="text-xs text-muted">
           Already approved?{' '}
@@ -108,19 +100,26 @@ export default function RequestAccessPage() {
         <Field label="Organisation" required error={form.formState.errors.org_name?.message}>
           {(id) => <TextInput id={id} autoComplete="organization" {...form.register('org_name')} />}
         </Field>
+        <Field label="Your name" required error={form.formState.errors.display_name?.message}>
+          {(id) => <TextInput id={id} autoComplete="name" {...form.register('display_name')} />}
+        </Field>
         <Field
-          label="Work domain"
+          label="Work email"
           required
-          hint="We check the domain before approving."
-          error={form.formState.errors.domain?.message}
+          hint="The workspace domain is taken from this address."
+          error={form.formState.errors.email?.message}
         >
-          {(id) => <TextInput id={id} placeholder="acme.in" autoComplete="url" {...form.register('domain')} />}
-        </Field>
-        <Field label="Your name" required error={form.formState.errors.full_name?.message}>
-          {(id) => <TextInput id={id} autoComplete="name" {...form.register('full_name')} />}
-        </Field>
-        <Field label="Work email" required error={form.formState.errors.email?.message}>
           {(id) => <TextInput id={id} type="email" inputMode="email" autoComplete="email" {...form.register('email')} />}
+        </Field>
+        <Field
+          label="Password"
+          required
+          hint="At least 12 characters. You sign in with it once the request is approved."
+          error={form.formState.errors.password?.message}
+        >
+          {(id) => (
+            <TextInput id={id} type="password" autoComplete="new-password" {...form.register('password')} />
+          )}
         </Field>
         <Field
           label="What will you use it for"

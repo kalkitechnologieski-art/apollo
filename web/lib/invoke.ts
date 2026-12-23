@@ -17,13 +17,18 @@ type Invoker = (args: InvokeArgs) => Promise<unknown>;
 const INVOKERS: Record<string, Invoker> = {
   'auth.signin': ({ body }) => api.auth.login(body as { email: string; password: string }),
   'auth.totp': ({ body }) =>
-    api.auth.totpVerify(body as { code: string; challenge_token?: string; recovery_code?: string }),
-  'auth.enrollMfa': () => api.auth.totpEnroll(),
+    api.auth.totpVerify({
+      code: String(body?.code ?? ''),
+      ...(body?.recovery ? { recovery: String(body.recovery) } : {}),
+    }),
+  'auth.enrollMfa': ({ body }) => api.auth.totpEnroll({ password: String(body?.password ?? '') }),
   'auth.signout': () => api.auth.logout(),
   'auth.requestAccess': ({ body }) =>
-    api.auth.requestAccess(body as { org_name: string; domain: string; full_name: string; email: string; note: string }),
-  'auth.resendVerify': ({ body }) => api.auth.verifyEmail({ resend: true, token: body?.token as string | undefined }),
-  'auth.confirmEmail': ({ body }) => api.auth.verifyEmail({ token: body?.token as string | undefined }),
+    api.auth.requestAccess(
+      body as { email: string; org_name: string; display_name: string; password: string; note?: string },
+    ),
+  // The gateway has no resend endpoint: requesting access again re-sends the verification mail.
+  'auth.confirmEmail': ({ body }) => api.auth.verifyEmail({ token: String(body?.token ?? '') }),
   'auth.savePassword': ({ body }) =>
     api.auth.passwordReset(body as { token?: string; new_password?: string }),
   'auth.requestStatus': ({ query }) => api.auth.requestStatus(query as { request_id?: string; email?: string }),

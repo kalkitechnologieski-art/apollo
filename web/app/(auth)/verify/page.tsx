@@ -2,11 +2,11 @@
 
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
-import { ApiError, api } from '../../../lib/api';
-import { VERIFY_ACK } from '../../../lib/auth-state';
 import { ActionButton } from '../../../components/action-button';
 import { Button } from '../../../components/ui/button';
-import { Field, TextInput } from '../../../components/ui/field';
+
+/** VerifyEmailRequest: token min_length 16. */
+const TOKEN_MIN = 16;
 
 export default function VerifyPage() {
   return (
@@ -27,19 +27,9 @@ export default function VerifyPage() {
 function VerifyFlow() {
   const params = useSearchParams();
   const token = params.get('token');
-  const [email, setEmail] = useState('');
   // Never claim "Confirmed" before the gateway has answered: a token in the URL is not a result.
   const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const resend = async () => {
-    setError(null);
-    try {
-      await api.auth.verifyEmail({ resend: true });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.plain : 'The resend did not reach the gateway.');
-    }
-  };
+  const tokenTooShort = token !== null && token.length < TOKEN_MIN;
 
   return (
     <div className="space-y-5">
@@ -60,12 +50,21 @@ function VerifyFlow() {
 
       {token ? (
         <div className="space-y-3">
+          {tokenTooShort ? (
+            <p
+              role="alert"
+              className="rounded-[var(--radius-md)] border border-verdict-no/40 bg-verdict-no/[0.07] px-3 py-2 text-sm text-verdict-no"
+            >
+              This link looks incomplete. Open the full link from the email again.
+            </p>
+          ) : null}
           <ActionButton
             action="auth.confirmEmail"
             variant="primary"
             size="md"
             className="w-full"
             body={{ token }}
+            blocked={tokenTooShort ? 'The token in this link is too short to be valid.' : null}
             onDone={() => setDone(true)}
           />
           {done ? (
@@ -79,46 +78,16 @@ function VerifyFlow() {
           ) : null}
         </div>
       ) : (
-        <form
-          className="space-y-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void resend();
-          }}
-          noValidate
-        >
-          <Field label="Address on your seat" hint="We never tell you whether an address has an account.">
-            {(id) => (
-              <TextInput
-                id={id}
-                type="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="you@company.in"
-              />
-            )}
-          </Field>
-          <ActionButton
-            action="auth.resendVerify"
-            variant="primary"
-            size="md"
-            body={{ token: email || undefined }}
-            className="w-full"
-          />
-          <p role="status" className="text-sm text-muted">
-            {VERIFY_ACK}
+        <div className="space-y-3">
+          <Button variant="outline" size="md" className="w-full" disabled>
+            Resend verification email
+          </Button>
+          <p className="text-sm text-muted">
+            Resending is not wired yet: the gateway has no resend endpoint. If your link expired, request access
+            again with the same work email and a fresh link is sent.
           </p>
-        </form>
+        </div>
       )}
-
-      {error ? (
-        <p
-          role="alert"
-          className="rounded-[var(--radius-md)] border border-verdict-no/40 bg-verdict-no/[0.07] px-3 py-2 text-sm text-verdict-no"
-        >
-          {error}
-        </p>
-      ) : null}
 
       <p className="text-xs text-muted">
         Wrong address?{' '}
