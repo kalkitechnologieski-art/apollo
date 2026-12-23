@@ -51,6 +51,12 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   return `${Math.round(days / 30)} mo ago`;
 }
 
+/** The gateway sends epoch seconds; the formatters above take ISO strings. */
+export function isoFromEpoch(seconds: number | null | undefined): string | null {
+  if (seconds === null || seconds === undefined) return null;
+  return new Date(seconds * 1000).toISOString();
+}
+
 /** Countdown copy for the 60 s tap capability. Never a negative number. */
 export function secondsLeft(expiresAt: string | null | undefined, now = Date.now()): number {
   if (!expiresAt) return 0;

@@ -40,7 +40,9 @@ export interface AuthMe {
   email: string;
   display_name: string;
   /** Control-plane role. `platform_admin` is a role in kalki_control, not a bypass. */
-  role: Role;
+  role: Role | null;
+  /** The control-plane role as the gateway reports it; `role` above is the tenant role. */
+  control_role?: Role | null;
   org8: string | null;
   active_org_id: string | null;
   email_verified: boolean;
@@ -205,9 +207,10 @@ export interface InviteRow {
   invite_id: string;
   email: string;
   role: Role;
-  status: 'pending' | 'accepted' | 'expired';
-  created_at: string;
-  expires_at: string;
+  status: 'pending' | 'accepted' | 'expired' | 'revoked';
+  /** Epoch seconds, like every gateway timestamp. */
+  created_at: number;
+  expires_at: number;
 }
 
 // ---------------------------------------------------------------- tenant data
@@ -272,16 +275,17 @@ export interface ProvenanceRecord {
   supersedes?: string | null;
 }
 
+/** Mirrors the gateway's `SignalOut` (api/app/schemas/ops.py): one `osint_signals` row on the wire. */
 export interface SignalRow {
-  signal_id: string;
+  id: string;
   platform: string;
-  entity: string;
-  source_url: string | null;
-  kind: string;
-  summary: string;
-  score: number;
-  detected_at: string;
   entity_id?: string | null;
+  source_url?: string | null;
+  kind: string;
+  excerpt?: string | null;
+  /** Epoch seconds, like every gateway timestamp. */
+  detected_at: number;
+  rule_id?: string | null;
 }
 
 export interface SignalRule {

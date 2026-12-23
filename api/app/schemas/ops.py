@@ -26,6 +26,13 @@ class SignalOut(Strict):
     rule_id: str | None = None
 
 
+class SignalFeedPage(Strict):
+    """Newest-first page of collected signal rows for GET /signals/feed (the console's G12 read)."""
+
+    items: list[SignalOut]
+    next_cursor: str | None = None
+
+
 class SignalCreate(Strict):
     platform: str = Field(min_length=2, max_length=40)
     kind: str = Field(min_length=2, max_length=40)

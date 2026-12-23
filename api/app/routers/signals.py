@@ -16,7 +16,7 @@ from app.core.security import new_id
 from app.deps import (PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, accepted, enforce_idempotency, identity,
                       profile, require_roles, tenant_repo)
 from app.schemas.common import JobAccepted
-from app.schemas.ops import PollNowRequest, SignalCreate, SignalOut
+from app.schemas.ops import PollNowRequest, SignalCreate, SignalFeedPage, SignalOut
 from app.services.arq_submit import JOB_POLL_SIGNALS, submit_and_record
 from app.services.ports import TenantRepo
 
@@ -37,6 +37,20 @@ async def list_signals(
 ) -> list[SignalOut]:
     rows = await repo.list_signals({"platform": platform, "entity_id": entity_id}, limit, offset)
     return [_signal(r) for r in rows]
+
+
+@router.get("/signals/feed", response_model=SignalFeedPage, openapi_extra=profile(PROFILE_SESSION_READ))
+async def signal_feed(principal: Any = Depends(identity), repo: TenantRepo = Depends(tenant_repo),
+                      hours: int = Query(default=24, ge=1, le=168),
+                      limit: int = Query(default=60, ge=1, le=200)) -> SignalFeedPage:
+    """Collected signal rows from the last `hours`, newest first.
+
+    Distinct from GET /signals, which is the rule/row list the console's table reads: this is the
+    feed panel, and it is the read the console had to fall back to SSE for (G12). The window is
+    bounded by the same 168 hours the map uses, so no caller can walk three years in one request.
+    """
+    rows = await repo.recent_signals(hours, limit)
+    return SignalFeedPage(items=[_signal(r) for r in rows])
 
 
 @router.post("/signals", response_model=SignalOut, status_code=201, openapi_extra=profile(PROFILE_SESSION_CSRF),

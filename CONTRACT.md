@@ -192,6 +192,10 @@ POST   /auth/password                 password change from inside a session (res
 GET    /sessions/browser              the noVNC url for a live capture session, for the operator screen
 GET    /orgs/requests                 the self-serve sign-up queue; §5 names the approval but nothing read
                                       the thing being approved, so a request could never be answered
+GET    /signals/feed                 the collected-signal feed; §5 has the rule list but no read of the rows
+GET    /org/invites                  the invite list behind the console's People tab; §5 names only the POST
+GET    /enrich/jobs                  the console's enrichment queue; §5 has the two POSTs but no read
+GET    /ops/counters                 the console's daily funnel; /ops/health reports state, not counts
 ```
 
 ## 6. Data inventory

@@ -32,15 +32,16 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.core.errors import ApiError, ErrorCode
 from app.core.security import hash_token, new_id, random_token
 from app.deps import (PROFILE_ADMIN, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, identity, profile,
                      require_control_role, require_roles, request_ip)
 from app.schemas.org import (ApproveRequest, BrandOut, BrandPut, CredentialOut, CredentialPost,
-                             ImpersonateOut, ImpersonateRequest, InviteOut, InvitePost, MemberOut,
-                             OrgOut, OrgRequestOut, SettingsOut, SettingsPut, SuspendRequest)
+                             ImpersonateOut, ImpersonateRequest, InviteOut, InvitePage, InvitePost,
+                             InviteRowOut, MemberOut, OrgOut, OrgRequestOut, SettingsOut, SettingsPut,
+                             SuspendRequest)
 
 orgs_router = APIRouter(prefix="/orgs", tags=["platform"])
 org_router = APIRouter(prefix="/org", tags=["org"])
@@ -350,6 +351,29 @@ async def create_invite(request: Request, body: InvitePost,
                            meta={"email_domain": body.email.split("@")[-1][:60], "role": body.role})
     return InviteOut(invite_id=str((row or {}).get("id", ""))[:64], email=body.email, role=body.role,
                      expires_at=expires_at, accept_url_path="/verify")
+
+
+@org_router.get("/invites", response_model=InvitePage, openapi_extra=profile(PROFILE_SESSION_READ))
+async def list_invites(request: Request, principal: Any = Depends(require_roles("founder", "operator")),
+                       limit: int = Query(default=50, ge=1, le=200),
+                       offset: int = Query(default=0, ge=0, le=100_000)) -> InvitePage:
+    """This organisation's invitations, newest first.
+
+    The status is derived from the row's own timestamps (accepted beats revoked beats expired), so
+    the console cannot show "Pending" for a link that was already spent or pulled.
+    """
+    rows = await request.app.state.svc.control.list_invites(str(principal.org_id), limit, offset)
+    now = int(time.time())
+    items: list[InviteRowOut] = []
+    for row in rows:
+        expires_at = int(row.get("expires_at") or 0)
+        status = ("accepted" if row.get("accepted_at") else
+                  "revoked" if row.get("revoked_at") else
+                  "expired" if expires_at <= now else "pending")
+        items.append(InviteRowOut(invite_id=str(row.get("id", ""))[:64], email=str(row.get("email", ""))[:320],
+                                  role=str(row.get("role", ""))[:16], status=status,
+                                  created_at=int(row.get("created_at") or 0), expires_at=expires_at))
+    return InvitePage(items=items)
 
 
 # --------------------------------------------------------------------------------------

@@ -158,7 +158,13 @@ class Tenancy:
         # a role change or an org demotion land on the next request, not the next refresh.
         if session.get("sub") != claims.sub or session.get("typ") != "access":
             raise ApiError(401, ErrorCode.UNAUTHENTICATED, "Session does not match the token.")
-        if (session.get("org8") or None) != (claims.org8 or None) or (session.get("role") or None) != (claims.role or None):
+        # `session_jtis` has no role column: the granted role lives in the signed claim and the
+        # row-only copy is None. Comparing None against a real claim rejected every founder,
+        # operator and impersonation session with "claims drifted from the grant", so the role
+        # half of the check only runs when the store actually carries one.
+        session_role = session.get("role") or None
+        if (session.get("org8") or None) != (claims.org8 or None) or (
+                session_role is not None and session_role != (claims.role or None)):
             raise ApiError(401, ErrorCode.UNAUTHENTICATED, "Session claims drifted from the grant.")
 
         try:
@@ -174,7 +180,9 @@ class Tenancy:
             raise ApiError(401, ErrorCode.UNAUTHENTICATED, "This account is not active yet.")
 
         org8 = str(session["org8"]) if session.get("org8") else None
-        role = str(session.get("role") or "")
+        # The signed claim is the grant the mint wrote; the row is the denylist, not a copy of the
+        # grant. Fall back to the row for stores that do keep a role there.
+        role = str(claims.role or session.get("role") or "")
         org: dict[str, Any] | None = None
         if org8:
             org = await self._org_for(org8)

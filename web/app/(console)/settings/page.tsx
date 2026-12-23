@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { KeyRound, Palette, Settings2, UserPlus, Users } from 'lucide-react';
 import type { CredentialMeta, InviteRow, OrgBrand, OrgSettings, Role } from '../../../types/api';
 import { api } from '../../../lib/api';
-import { ago, dayMonth } from '../../../lib/format';
+import { ago, dayMonth, isoFromEpoch } from '../../../lib/format';
 import { roleLabels } from '../../../lib/tokens';
 import { usePermission } from '../../../hooks/use-permission';
 import { useBrandQuery } from '../../../hooks/use-org';
@@ -55,7 +55,7 @@ export default function SettingsPage() {
       <PageHeader
         title="Settings"
         blurb="Workspace limits, brand, people and stored credentials. Everything here applies to every seat in the organisation, so changes are logged against you."
-        meta={<span className="kk-num text-2xs text-muted">you are signed in as {roleLabels[role ?? 'viewer']}</span>}
+        meta={<span className="kk-num text-2xs text-muted">you are signed in as {role ? roleLabels[role] : 'no tenant role'}</span>}
       />
 
       <SegmentedTabs
@@ -377,7 +377,7 @@ export default function SettingsPage() {
                 <span className="min-w-0 flex-1 truncate text-sm text-parchment">{invite.email}</span>
                 <span className="text-2xs text-muted">{roleLabels[invite.role]}</span>
                 <StatusPill label={inviteLabel(invite)} tone={inviteTone(invite)} />
-                <span className="kk-num text-2xs text-muted">expires {dayMonth(invite.expires_at)}</span>
+                <span className="kk-num text-2xs text-muted">expires {dayMonth(isoFromEpoch(invite.expires_at))}</span>
               </li>
             ))}
           </ul>
@@ -592,12 +592,13 @@ function brandBody(draft: OrgBrand): Record<string, unknown> {
 function inviteLabel(invite: InviteRow): string {
   if (invite.status === 'accepted') return 'Accepted';
   if (invite.status === 'expired') return 'Expired';
+  if (invite.status === 'revoked') return 'Revoked';
   return 'Pending';
 }
 
 function inviteTone(invite: InviteRow): PillTone {
   if (invite.status === 'accepted') return 'good';
-  if (invite.status === 'expired') return 'bad';
+  if (invite.status === 'expired' || invite.status === 'revoked') return 'bad';
   return 'info';
 }
 

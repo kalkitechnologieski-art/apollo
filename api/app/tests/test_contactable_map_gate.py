@@ -122,6 +122,16 @@ class TestGateAndJitter:
         with pytest.raises(ValueError):
             sql_contactable_clause(alias="e; DROP TABLE users;--")
 
+    def test_map_signals_survives_the_dbapi_percent_formatting(self) -> None:
+        """The driver runs `query % args`; a bare `%` in a LIKE pattern is a format error.
+
+        Reproduced live: GET /map/signals answered 500 with
+        `ValueError: unsupported format character '_'` before MariaDB saw the statement.
+        """
+        for statement in (MAP_SIGNALS, MAP_SIGNALS_STRICT):
+            rendered = statement % tuple([None] * statement.count("%s"))
+            assert "LIKE '%_@_%.__%'" in rendered
+
 
 class TestMapAndStreamIntegration:
     def test_map_signal_excludes_handle_only_and_enriches_tiers(self) -> None:

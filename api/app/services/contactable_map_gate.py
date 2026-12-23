@@ -224,7 +224,13 @@ def sql_contactable_clause(*, strict_both: bool = False, alias: str = "e") -> st
     a = alias.strip() or "e"
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", a):
         raise ValueError(f"unsafe SQL alias: {alias!r}")
-    has_email = f"({a}.email IS NOT NULL AND {a}.email LIKE '%_@_%.__%')"
+    # The percent signs are doubled because this predicate is spliced into a statement
+    # executed with bound parameters: aiomysql/PyMySQL run `query % args`, so a lone `%`
+    # in a LIKE pattern is read as a format specifier ("unsupported format character")
+    # and the whole map read dies at the driver, before MariaDB ever sees it. `%%`
+    # reaches the server as `%`, and if the clause is ever executed without parameters
+    # the doubled wildcards still match the same rows.
+    has_email = f"({a}.email IS NOT NULL AND {a}.email LIKE '%%_@_%%.__%%')"
     has_wa = (
         f"((COALESCE({a}.whatsapp_e164, {a}.phone_e164, {a}.phone) IS NOT NULL) "
         f"AND CHAR_LENGTH(TRIM(COALESCE({a}.whatsapp_e164, {a}.phone_e164, {a}.phone))) >= 10)"

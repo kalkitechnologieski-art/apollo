@@ -50,6 +50,9 @@ SELECT_IDENTIFIERS = "SELECT id_type, platform, id_value, verified, last_seen_at
 
 SIGNAL_SELECT = "SELECT id, platform, entity_id, source_url, signal_kind, headline, body, occurred_at, " \
                 "collected_at, rule_id FROM osint_signals WHERE org_id = %s"
+# The feed's window is on occurred_at (when the outside world said it), matching list_signals'
+# ordering; `collected_at` is when we wrote it and would reorder a backfilled poll.
+SIGNAL_RECENT = SIGNAL_SELECT + " AND occurred_at >= %s ORDER BY occurred_at DESC, id DESC LIMIT %s"
 # `uq_signal_origin (platform, entity_id, source_url(191))` is the idempotency key a collector
 # re-polling depends on, and `chk_signal_occurred` requires occurred_at <= collected_at, so the
 # refresh keeps the original first sighting and never moves it forward past the collection time.
@@ -462,6 +465,12 @@ class TenantStore:
             params.append(str(filters["entity_id"]))
         sql += f" ORDER BY occurred_at DESC LIMIT {int(limit)} OFFSET {int(offset)}"
         return [_row_signal(r) for r in await self._db.fetch(sql, params)]
+
+    async def recent_signals(self, hours: int, limit: int) -> list[dict[str, Any]]:
+        """Newest-first signals inside the feed window; the org predicate is the schema grant's peer."""
+        since = epoch_to_dt(int(time.time()) - int(hours) * 3600)
+        rows = await self._db.fetch(SIGNAL_RECENT, (self.org_id, since, min(int(limit), 200)))
+        return [_row_signal(r) for r in rows]
 
     async def insert_signal(self, row: dict[str, Any]) -> dict[str, Any] | None:
         entity_id = str(row.get("entity_id") or "")

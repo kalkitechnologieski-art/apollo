@@ -106,8 +106,12 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
     () => ({
       me,
       loading: !settled,
-      role: (me?.impersonation?.role ?? me?.role) ?? null,
-      isPlatformAdmin: me?.role === 'platform_admin',
+      // `role` on the wire is the tenant role and `control_role` is the kalki_control one. A
+      // platform admin without an impersonation seat has no tenant role at all (CONTRACT §2),
+      // so the console reads them as platform_admin rather than falling back to "signed out".
+      role: (me?.impersonation?.role ?? me?.role ??
+        (me?.control_role === 'platform_admin' ? 'platform_admin' : null)),
+      isPlatformAdmin: (me?.control_role ?? me?.role) === 'platform_admin',
       impersonating: me?.impersonation ?? null,
       brand: brandQuery.data ?? null,
       brandError: brandQuery.isError,

@@ -130,3 +130,18 @@ class InviteOut(Strict):
     role: str
     expires_at: int
     accept_url_path: str
+
+
+class InviteRowOut(Strict):
+    """One row of GET /org/invites. `status` is derived from the timestamps, never stored."""
+
+    invite_id: str
+    email: str
+    role: str
+    status: Literal["pending", "accepted", "expired", "revoked"]
+    created_at: int
+    expires_at: int
+
+
+class InvitePage(Strict):
+    items: list[InviteRowOut]

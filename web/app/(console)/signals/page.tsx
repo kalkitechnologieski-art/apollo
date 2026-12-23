@@ -9,7 +9,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { KalkiStreamEvent, SignalRule } from '../../../types/api';
 import { api } from '../../../lib/api';
-import { ago, clock, dayMonth, num } from '../../../lib/format';
+import { ago, clock, dayMonth, isoFromEpoch, num } from '../../../lib/format';
 import { useKalkiSse } from '../../../hooks/use-kalki-sse';
 import { usePermission } from '../../../hooks/use-permission';
 import { useAction } from '../../../hooks/use-action';
@@ -268,19 +268,20 @@ export default function SignalsPage() {
           ) : (
             <ul className="divide-y divide-[var(--color-obsidian-800)]">
               {live.map((signal) => (
-                <li key={signal.signal_id} className="flex items-start gap-3 py-2.5">
+                <li key={signal.id} className="flex items-start gap-3 py-2.5">
                   <StatusPill value={signal.kind} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-parchment">
-                      {signal.summary}
-                      {signal.entity ? <span className="text-muted"> · {signal.entity}</span> : null}
+                      {signal.excerpt || signal.kind}
+                      {signal.entity_id ? (
+                        <span className="text-muted"> · {signal.entity_id.slice(0, 8)}</span>
+                      ) : null}
                     </p>
                     <p className="kk-num truncate text-2xs text-muted">
-                      {signal.platform} · {ago(signal.detected_at)}
+                      {signal.platform} · {ago(isoFromEpoch(signal.detected_at))}
                       {signal.source_url ? ` · ${hostLabel(signal.source_url)}` : ''}
                     </p>
                   </div>
-                  <span className="kk-num text-2xs text-gold-300">{num(signal.score)}</span>
                 </li>
               ))}
             </ul>

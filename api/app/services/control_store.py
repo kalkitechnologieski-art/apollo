@@ -134,6 +134,10 @@ INVITE_COLUMNS = "id, org_id, email, role, invited_by, expires_at, accepted_at, 
 INVITE_INSERT = "INSERT INTO invites (id, org_id, email, token_hash, role, invited_by, expires_at) " \
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)"
 INVITE_GET = f"SELECT {INVITE_COLUMNS}, token_hash FROM invites WHERE token_hash = %s"
+# Newest first, with the id as the tiebreaker so two invites written in the same millisecond
+# cannot swap places between pages of the same offset walk.
+INVITE_LIST = f"SELECT {INVITE_COLUMNS} FROM invites WHERE org_id = %s " \
+              "ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s"
 # Single use is the UPDATE, not a post-read check: a read-then-write leaves a window in which two
 # parallel claims both see `accepted_at IS NULL` and both succeed.
 INVITE_CONSUME = "UPDATE invites SET accepted_at = %s WHERE token_hash = %s AND accepted_at IS NULL " \
@@ -530,6 +534,11 @@ class ControlStore:
         if row and row.get("token_hash"):
             row.pop("token_hash", None)
         return _shape_invite(row)
+
+    async def list_invites(self, org_id: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        """One org's invites, newest first. Shaped like `get_invite`: epoch seconds, no token hash."""
+        rows = await self._db.fetch(INVITE_LIST, (org_id, int(limit), int(offset)))
+        return [shaped for shaped in (_shape_invite(row) for row in rows) if shaped is not None]
 
     async def consume_invite(self, token_hash: str, at: Any = None) -> dict[str, Any] | None:
         """Single-use claim, scoped to nothing but the token: a verify token and a reset token are

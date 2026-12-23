@@ -55,15 +55,12 @@ CONTAINER="${KALKI_MARIADB_CONTAINER:-kalki-mariadb}"
 # shell history. 001-control.sql must be rendered with the SAME value in the same
 # run — a control plane and a tenant on different collations makes cross-checks
 # on email and org8 behave differently per table.
-if [ "${KALKI_COLLATE:-utf8mb4_uca1400_ai_ci}" != "utf8mb4_uca1400_ai_ci" ]; then
-  RENDERED="$(mktemp)"
-  trap 'rm -f "$RENDERED"' EXIT
-  sed -e "s/utf8mb4_uca1400_ai_ci/${KALKI_COLLATE}/g" \
-      -e "s/{{SCHEMA}}/${SCHEMA}/g" "$TEMPLATE" > "$RENDERED"
-  SRC="$RENDERED"
-else
-  SRC="$TEMPLATE"
-fi
+COLLATE="${KALKI_COLLATE:-utf8mb4_uca1400_ai_ci}"
+RENDERED="$(mktemp)"
+trap 'rm -f "$RENDERED"' EXIT
+sed -e "s/{{SCHEMA}}/${SCHEMA}/g" \
+    -e "s/utf8mb4_uca1400_ai_ci/${COLLATE}/g" "$TEMPLATE" > "$RENDERED"
+SRC="$RENDERED"
 
 # The substitution is one token and it is regex-validated above, so a plain
 # sed is the whole of the templating engine. If a second token is ever added to

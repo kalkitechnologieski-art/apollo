@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MapPin, Sparkles, Swords } from 'lucide-react';
 import type { LeadDetail, ProvenanceRecord } from '../types/api';
-import { ago, clock, hostOf, num } from '../lib/format';
+import { ago, clock, hostOf, isoFromEpoch, num } from '../lib/format';
 import { stageLabels } from '../lib/tokens';
 import { useLead, useLeadRowPatcher } from '../hooks/use-leads';
 import { usePermission } from '../hooks/use-permission';
@@ -179,10 +179,10 @@ export function LeadDrawer({ leadId, onClose }: { leadId: string | null; onClose
                 </h3>
                 <ul className="divide-y kk-hairline">
                   {lead.signals?.slice(0, 6).map((signal) => (
-                    <li key={signal.signal_id} className="px-4 py-2.5">
-                      <p className="text-sm text-parchment-dim">{signal.summary}</p>
+                    <li key={signal.id} className="px-4 py-2.5">
+                      <p className="text-sm text-parchment-dim">{signal.excerpt || signal.kind}</p>
                       <p className="kk-num mt-0.5 text-2xs text-muted">
-                        {signal.platform} · {signal.kind} · {ago(signal.detected_at)} ·{' '}
+                        {signal.platform} · {signal.kind} · {ago(isoFromEpoch(signal.detected_at))} ·{' '}
                         {signal.source_url ? hostOf(signal.source_url) : 'no source link'}
                       </p>
                     </li>
