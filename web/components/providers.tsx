@@ -44,10 +44,14 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
   });
 
   const applyMe = useCallback((next: AuthMe) => {
-    setMe(next);
+    // A fresh session can arrive without an active org even though the account has a
+    // seat. The gateway accepts X-Active-Org only for memberships, so the first
+    // membership is the only sane default - never invent an org.
+    const orgId = next.active_org_id ?? next.memberships?.[0]?.org_id ?? null;
+    setMe(orgId === next.active_org_id ? next : { ...next, active_org_id: orgId });
     seedCsrfToken(next.csrf_token ?? null);
     // §2: the tenant comes from the session, and X-Active-Org must be one of the memberships.
-    setActiveOrg(next.active_org_id);
+    setActiveOrg(orgId);
   }, []);
 
   useEffect(() => {
