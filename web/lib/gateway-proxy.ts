@@ -16,7 +16,7 @@ const CONFIGURED_ORIGIN = (process.env.KALKI_API_PROXY_ORIGIN ?? '').replace(/\/
 const ORIGIN =
   CONFIGURED_ORIGIN && !/\.trycloudflare\.com$/i.test(CONFIGURED_ORIGIN)
     ? CONFIGURED_ORIGIN
-    : 'https://api.kalki-intelligence.in';
+    : 'https://gateway.kalki-intelligence.in';
 
 /** Hop-by-hop headers, plus the two fetch re-frames on its own. */
 const STRIP_REQUEST = new Set([
