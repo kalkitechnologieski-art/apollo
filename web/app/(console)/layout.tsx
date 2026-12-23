@@ -21,7 +21,7 @@ export default function ConsoleLayout({ children }: { children: React.ReactNode 
 
   if (loading || !me) {
     return (
-      <div className="mx-auto max-w-3xl space-y-3 p-6">
+      <div id="kalki-main" className="mx-auto max-w-3xl space-y-3 p-6">
         <p className="kk-label">Opening your workspace</p>
         <CardSkeleton lines={5} />
         <CardSkeleton lines={3} />
@@ -29,9 +29,11 @@ export default function ConsoleLayout({ children }: { children: React.ReactNode 
     );
   }
 
-  if (!me.active_org_id && !me.impersonation) {
+  // A platform admin may own no tenant at all: /admin is the control plane and must stay reachable.
+  const platformOnly = me.role === 'platform_admin' && (pathname ?? '').startsWith('/admin');
+  if (!me.active_org_id && !me.impersonation && !platformOnly) {
     return (
-      <div className="mx-auto max-w-xl p-6">
+      <div id="kalki-main" className="mx-auto max-w-xl p-6">
         <EmptyState
           title="No organisation is attached to this account yet"
           nextStep="Request a workspace, or wait for the invite from your KALKI administrator to land in your inbox. Once a seat exists, this screen becomes your console."
@@ -39,11 +41,14 @@ export default function ConsoleLayout({ children }: { children: React.ReactNode 
             <>
               <Link
                 href="/request-access"
-                className="rounded-[var(--radius-md)] bg-gold-500 px-3 py-1.5 text-sm text-obsidian-950"
+                className="ux-tap ux-press inline-flex items-center rounded-[var(--radius-md)] bg-gold-500 px-3 py-1.5 text-sm text-obsidian-950 hover:bg-gold-400"
               >
                 Request access
               </Link>
-              <Link href="/verify" className="text-sm text-muted underline underline-offset-2 hover:text-parchment">
+              <Link
+                href="/verify"
+                className="ux-tap inline-flex items-center text-sm text-muted underline underline-offset-2 hover:text-parchment"
+              >
                 Check a pending invite
               </Link>
             </>

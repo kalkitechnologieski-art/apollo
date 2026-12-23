@@ -304,13 +304,23 @@ class MySqlDb:
 
     def __init__(self, acquire: Any) -> None:
         self._acquire = acquire
+        self._cm: Any = None
         self._conn: Any = None
 
     async def __aenter__(self) -> "MySqlDb":
-        self._conn = await self._acquire()
+        # aiomysql's pool.acquire() returns an async context manager, not a coroutine; its __aexit__
+        # is what returns the connection to the pool (Connection has no release() of its own).
+        acquire = self._acquire
+        if hasattr(acquire, "__aenter__"):
+            self._cm = acquire
+            self._conn = await acquire.__aenter__()
+        else:
+            self._cm = None
+            self._conn = await acquire()
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        cm, self._cm = self._cm, None
         conn, self._conn = self._conn, None
         if conn is None:
             return
@@ -320,7 +330,13 @@ class MySqlDb:
             else:
                 await conn.rollback()
         finally:
-            conn.release()
+            if cm is not None:
+                try:
+                    await cm.__aexit__(exc_type, exc, tb)
+                except Exception:
+                    pass
+            else:
+                conn.release()
 
     async def fetch(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         self._ensure()
@@ -339,7 +355,7 @@ class MySqlDb:
     async def insert(self, sql: str, params: Sequence[Any] = ()) -> int:
         self._ensure()
         assert self._conn is not None
-        async with self._conn.cursor() as cur:
+        async with self._conn.cursor(_dict_cursor()) as cur:
             await cur.execute(sql, tuple(params))
             return int(cur.lastrowid)
 
@@ -360,7 +376,7 @@ async def _fetch(conn: Any, sql: str, params: Sequence[Any]) -> list[dict[str, A
 
 
 async def _execute(conn: Any, sql: str, params: Sequence[Any]) -> int:
-    async with conn.cursor() as cur:
+    async with conn.cursor(_dict_cursor()) as cur:
         await cur.execute(sql, tuple(params))
         return int(cur.rowcount)
 

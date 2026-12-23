@@ -9,7 +9,7 @@ type Size = 'xs' | 'sm' | 'md';
 const VARIANTS: Record<Variant, string> = {
   // Gold fill carries navy text: 7.6:1, so it is safe at every size.
   primary:
-    'bg-gold-500 text-obsidian-950 border-transparent hover:bg-gold-400 active:translate-y-px font-medium',
+    'bg-gold-500 text-obsidian-950 border-transparent hover:bg-gold-400 font-medium',
   outline:
     'bg-obsidian-850 text-parchment border-obsidian-600 hover:border-gold-600 hover:text-gold-300',
   ghost: 'bg-transparent text-parchment-dim border-transparent hover:bg-obsidian-800 hover:text-parchment',
@@ -41,7 +41,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || pending}
       aria-busy={pending || undefined}
       className={clsx(
-        'inline-flex shrink-0 items-center justify-center border font-sans transition-colors duration-150',
+        'ux-btn ux-press inline-flex shrink-0 touch-manipulation items-center justify-center border font-sans transition-colors duration-150',
         'disabled:cursor-not-allowed disabled:opacity-45',
         VARIANTS[variant],
         SIZES[size],

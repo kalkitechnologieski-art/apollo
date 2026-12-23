@@ -464,6 +464,10 @@ export interface MapSignal {
   phone: string | null;
   email: string | null;
   pin_code: string | null;
+  /** Optional locality fields: newer gateway payloads include them; older ones only carry the PIN. */
+  city?: string | null;
+  state?: string | null;
+  area?: string | null;
   lat: number;
   lng: number;
   score: number;

@@ -19,10 +19,13 @@ from app.deps import PROFILE_SESSION_CSRF, accepted, enforce_idempotency, profil
 from app.schemas.common import JobAccepted
 from app.schemas.leads import EnrichBulkRequest, EnrichRequest
 from app.services import taps as tap_flow
-from app.services.arq_submit import JOB_ENRICH_BULK, JOB_ENRICH_ENTITY, submit_and_record
+from app.services.arq_submit import JOB_ENRICH_BULK, JOB_ENRICH_ONE, submit_and_record
 from app.services.ports import TenantRepo
 
 router = APIRouter(prefix="/enrich", tags=["enrich"])
+
+#: worker/db.claim_sql bounds one claim at 50; asking for more turns the job into a refusal.
+_ENRICH_BATCH_MAX = 50
 
 
 @router.post("/bulk", response_model=JobAccepted, status_code=202,
@@ -37,7 +40,8 @@ async def enrich_bulk(request: Request, body: EnrichBulkRequest,
                                    path="/api/v1/enrich/bulk", body=payload, lane="manual",
                                    note=f"enrich {len(payload['ids'])} records")
     job_id = await submit_and_record(svc, JOB_ENRICH_BULK, org8=repo.org8, kind=JOB_ENRICH_BULK,
-                                     args={"org_id": repo.org_id, **payload}, meta={"count": len(body.ids)})
+                                     args={"limit": max(1, min(len(body.ids), _ENRICH_BATCH_MAX))},
+                                     meta={"count": len(body.ids)})
     await svc.audit.record(request, action="enrich.bulk", target=job_id, actor=principal.user_id,
                            org8=repo.org8, meta={"count": len(body.ids)})
     return accepted(job_id)
@@ -51,7 +55,7 @@ async def enrich_one(request: Request, entity_id: str, body: EnrichRequest,
     svc = request.app.state.svc
     if await repo.get_entity(entity_id) is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Lead not found.")
-    job_id = await submit_and_record(svc, JOB_ENRICH_ENTITY, org8=repo.org8, kind=JOB_ENRICH_ENTITY,
+    job_id = await submit_and_record(svc, JOB_ENRICH_ONE, org8=repo.org8, kind=JOB_ENRICH_ONE,
                                      args={"org_id": repo.org_id, "entity_id": entity_id, "stages": body.stages},
                                      meta={"entity_id": entity_id})
     await svc.audit.record(request, action="enrich.one", target=job_id, actor=principal.user_id, org8=repo.org8,

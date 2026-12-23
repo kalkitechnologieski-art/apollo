@@ -545,7 +545,7 @@ class ControlStore:
         expires = epoch_to_dt(row.get("expires_at")) or (issued + timedelta(minutes=15))
         org_id = row.get("org_id") or (await self._org_id_for_org8(str(row["org8"])) if row.get("org8") else None)
         await self._db.execute(SESSION_INSERT, (
-            row["jti"], _token_type(row.get("typ") or row.get("kind")), str(row["user_id"] or row.get("sub")),
+            row["jti"], _token_type(row.get("typ") or row.get("kind")), str(row.get("user_id") or row.get("sub") or ""),
             org_id, row.get("parent_jti"), issued, expires, ip_bytes(row.get("ip")),
             str(row.get("device_label") or row.get("user_agent") or "")[:120]))
 

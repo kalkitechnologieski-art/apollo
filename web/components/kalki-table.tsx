@@ -105,8 +105,11 @@ export function KalkiTable<T>({
       header: () => (
         <input
           type="checkbox"
-          aria-label="Select every lead loaded in this grid"
+          aria-label={`Select every ${rowNoun.replace(/s$/, '')} loaded in this grid`}
           checked={Boolean(selected?.size) && selected?.size === rows.length}
+          ref={(el) => {
+            if (el) el.indeterminate = Boolean(selected?.size) && (selected?.size ?? 0) < rows.length;
+          }}
           onChange={(event) => onToggleAll?.(event.target.checked)}
           className="size-3.5 accent-[var(--color-gold-500)]"
         />
@@ -124,7 +127,7 @@ export function KalkiTable<T>({
         );
       },
     }),
-    [getId, onToggleAll, onToggleRow, rowSummary, rows.length, selected],
+    [getId, onToggleAll, onToggleRow, rowNoun, rowSummary, rows.length, selected],
   );
 
   const allColumns = useMemo<ColumnDef<T>[]>(
@@ -167,12 +170,12 @@ export function KalkiTable<T>({
 
   return (
     <div className="kk-panel overflow-hidden">
-      <div className="flex items-center justify-between gap-3 border-b kk-hairline px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b kk-hairline px-3 py-2">
         <p role="status" className="kk-num text-2xs text-muted">
           {num(rows.length)} of {total === null || total === undefined ? 'an unknown number of' : num(total)} {rowNoun} loaded
           {loadingMore ? ' · loading more' : ''}
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <PopoverPanel
             panelClassName="w-60"
             trigger={
@@ -212,8 +215,11 @@ export function KalkiTable<T>({
       ) : (
         <div
           ref={scrollRef}
-          className="relative max-h-[calc(100dvh-17rem)] min-h-[24rem] overflow-auto"
+          className="ux-dense relative max-h-[calc(100dvh-20rem)] min-h-[24rem] overflow-auto overscroll-contain lg:max-h-[calc(100dvh-17rem)]"
           onKeyDown={(event) => {
+            // Keys pressed inside a cell control (checkbox, action button, link) belong to it,
+            // not to the grid's roving row cursor.
+            if ((event.target as HTMLElement).closest('input, button, a, select, textarea')) return;
             if (event.key === 'ArrowDown') {
               event.preventDefault();
               setActiveRow((i) => Math.min(flat.length - 1, i + 1));
@@ -223,6 +229,9 @@ export function KalkiTable<T>({
             } else if (event.key === 'PageDown') {
               event.preventDefault();
               setActiveRow((i) => Math.min(flat.length - 1, i + 20));
+            } else if (event.key === 'PageUp') {
+              event.preventDefault();
+              setActiveRow((i) => Math.max(0, i - 20));
             } else if (event.key === 'Home') {
               event.preventDefault();
               setActiveRow(0);
@@ -246,6 +255,7 @@ export function KalkiTable<T>({
             role="grid"
             aria-rowcount={(total ?? flat.length) + 1}
             aria-colcount={visibleLeaf.length}
+            aria-multiselectable={onToggleRow ? true : undefined}
             tabIndex={0}
             aria-label={label}
             className="relative outline-offset-[-2px]"
@@ -288,7 +298,12 @@ export function KalkiTable<T>({
                     ref={rowVirtualizer.measureElement}
                     tabIndex={isActive ? 0 : -1}
                     onFocus={() => setActiveRow(virtualRow.index)}
-                    onClick={() => onOpenRow?.(row.original)}
+                    onClick={(event) => {
+                      // A checkbox, button or link inside a cell owns the click; the row must not
+                      // also open the drawer underneath it.
+                      if ((event.target as HTMLElement).closest('input, button, a, select, textarea')) return;
+                      onOpenRow?.(row.original);
+                    }}
                     className={clsx(
                       'absolute inset-x-0 grid items-center border-b border-[var(--color-obsidian-800)] px-0 transition-colors',
                       isActive && 'bg-obsidian-800/70',

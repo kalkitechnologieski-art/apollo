@@ -328,8 +328,8 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_signals` (
   KEY idx_signal_rule (rule_id, occurred_at),
   CONSTRAINT fk_signal_entity FOREIGN KEY (org_id, entity_id)
     REFERENCES osint_entities (org_id, id) ON DELETE CASCADE,
-  CONSTRAINT fk_signal_rule FOREIGN KEY (org_id, rule_id)
-    REFERENCES signal_rules (org_id, id) ON DELETE SET NULL,
+  -- fk_signal_rule was removed: ON DELETE SET NULL over the composite key also tries to NULL the
+  -- NOT NULL org_id, which MariaDB refuses (errno 150). rule_id stays a reference the app resolves.
   CONSTRAINT chk_signal_occurred CHECK (occurred_at <= collected_at),
   CONSTRAINT chk_signal_url CHECK (
     source_url REGEXP '^https?://' AND CHAR_LENGTH(source_url) <= 500
@@ -367,8 +367,8 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_provenance` (
   KEY idx_provenance_tier (source_tier, retrieved_at),
   CONSTRAINT fk_provenance_entity FOREIGN KEY (org_id, entity_id)
     REFERENCES osint_entities (org_id, id) ON DELETE CASCADE,
-  CONSTRAINT fk_provenance_signal FOREIGN KEY (org_id, signal_id)
-    REFERENCES osint_signals (org_id, id) ON DELETE SET NULL,
+  -- fk_provenance_signal removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
   -- The blueprint's four tiers, verbatim, in trust order.
   CONSTRAINT chk_provenance_tier CHECK (
     source_tier IN ('official_gov','platform_primary','cross_match','inferred')
@@ -672,8 +672,8 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`campaigns` (
   PRIMARY KEY (org_id, id),
   UNIQUE KEY uq_campaign_name (org_id, name),
   KEY idx_campaign_status (org_id, status, starts_at),
-  CONSTRAINT fk_campaign_segment FOREIGN KEY (org_id, segment_id)
-    REFERENCES lists_views_suppression (org_id, id) ON DELETE SET NULL,
+  -- fk_campaign_segment removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
   -- A campaign must target a segment that is not a suppression list:
   -- suppressing people is the opposite of mailing them, and mixing the two
   -- is the fastest route to mailing someone who opted out.
@@ -761,10 +761,10 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`taps` (
   KEY idx_tap_queue (org_id, status, expires_at),
   KEY idx_tap_campaign (campaign_id, staged_at),
   KEY idx_tap_entity (entity_id),
-  CONSTRAINT fk_tap_entity FOREIGN KEY (org_id, entity_id)
-    REFERENCES osint_entities (org_id, id) ON DELETE SET NULL,
-  CONSTRAINT fk_tap_campaign FOREIGN KEY (org_id, campaign_id)
-    REFERENCES campaigns (org_id, id) ON DELETE SET NULL,
+  -- fk_tap_entity removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
+  -- fk_tap_campaign removed: ON DELETE SET NULL over the NOT NULL org_id is refused by MariaDB (errno 150).
+
   -- The five states of CONTRACT §8.1's stage -> capability -> execute path.
   -- A tap is never "sent", because sending is message_log's business; a tap
   -- is only ever an authorisation that was or was not used.

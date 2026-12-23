@@ -39,7 +39,10 @@ function id(): string {
 
 export function pushToast(input: Omit<Toast, 'createdAt'> & { createdAt?: number }): Toast {
   const toast: Toast = { ...input, createdAt: input.createdAt ?? Date.now() };
-  toasts = [toast, ...toasts].slice(0, 5);
+  // Same id = same fact: replace instead of stacking a duplicate line.
+  const existingTimer = timers.get(toast.id);
+  if (existingTimer) clearTimeout(existingTimer);
+  toasts = [toast, ...toasts.filter((t) => t.id !== toast.id)].slice(0, 5);
   scheduleExpiry(toast);
   emit();
   return toast;

@@ -1,0 +1,12 @@
+[Unit]
+Description=Kalki discovery lane (SearXNG OSINT sweep)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kalki/discovery
+ExecStart=/usr/bin/python3 run.py --niche all --source all --max-queries 20 --budget 40 --limit 15
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1800

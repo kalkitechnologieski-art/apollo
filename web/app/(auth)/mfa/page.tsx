@@ -167,6 +167,7 @@ export default function MfaPage() {
                       inputMode="numeric"
                       maxLength={6}
                       autoComplete="one-time-code"
+                      autoFocus
                       onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))}
                       className="kk-num tracking-[0.3em]"
                     />

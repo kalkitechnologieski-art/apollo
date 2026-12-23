@@ -12,6 +12,7 @@ import { api } from '../../../lib/api';
 import { ago, clock, dayMonth, num } from '../../../lib/format';
 import { useKalkiSse } from '../../../hooks/use-kalki-sse';
 import { usePermission } from '../../../hooks/use-permission';
+import { useAction } from '../../../hooks/use-action';
 import { ActionButton } from '../../../components/action-button';
 import { KalkiTable } from '../../../components/kalki-table';
 import { PageHeader, Panel } from '../../../components/page-header';
@@ -38,7 +39,6 @@ const EMPTY_RULE: RuleForm = { name: '', platform: 'instagram', query: '', caden
 
 export default function SignalsPage() {
   const { can } = usePermission();
-  const [draft, setDraft] = useState<RuleForm>(EMPTY_RULE);
   const [editing, setEditing] = useState<SignalRule | null>(null);
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -65,12 +65,13 @@ export default function SignalsPage() {
   const form = useForm<RuleForm>({
     resolver: zodResolver(ruleSchema),
     defaultValues: EMPTY_RULE,
-    values: draft,
   });
+  const saveRule = useAction('signals.save');
+  const enabledDraft = form.watch('enabled');
 
   function openEditor(rule: SignalRule | null) {
     setEditing(rule);
-    setDraft(
+    form.reset(
       rule
         ? {
             name: rule.name,
@@ -83,6 +84,16 @@ export default function SignalsPage() {
     );
     setOpen(true);
   }
+
+  // One validated submit path shared by the footer button and Enter inside the form,
+  // so a typed edit can never be dropped in favour of stale state.
+  const submitRule = form.handleSubmit(async (values) => {
+    const result = await saveRule.run({
+      body: { ...values, rule_id: editing?.rule_id },
+      invalidate: [['signals']],
+    });
+    if (result !== null) setOpen(false);
+  });
 
   const columns: ColumnDef<SignalRule>[] = [
     {
@@ -156,7 +167,7 @@ export default function SignalsPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="ux-stagger space-y-4">
       <PageHeader
         title="Signals"
         blurb="Each rule is one collector query on one lane. The worker runs it on its cadence and every hit becomes a lead with its evidence attached."
@@ -238,6 +249,17 @@ export default function SignalsPage() {
             <CardSkeleton lines={4} />
           ) : feed.isError && isNotFound(feed.error) ? (
             <MissingRead what="the collected signal rows" gapId="G12" />
+          ) : feed.isError ? (
+            <EmptyState
+              size="sm"
+              title="The signal feed could not be loaded"
+              nextStep="Retry the read. Collected signals are stored, not streamed away, so nothing is lost by this failure."
+              action={
+                <Button size="xs" onClick={() => void feed.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
           ) : live.length === 0 ? (
             <EmptyState
               title="Nothing collected in this window"
@@ -298,23 +320,13 @@ export default function SignalsPage() {
             <Button variant="ghost" onClick={() => setOpen(false)}>
               Not now
             </Button>
-            <ActionButton
-              action="signals.save"
-              variant="primary"
-              body={{ ...draft, rule_id: editing?.rule_id }}
-              detail={editing ? editing.name : draft.name || 'new rule'}
-              invalidate={[['signals']]}
-              onDone={() => setOpen(false)}
-            />
+            <Button variant="primary" pending={saveRule.isPending} onClick={() => void submitRule()}>
+              {editing ? 'Save rule' : 'Create rule'}
+            </Button>
           </>
         }
       >
-        <form
-          className="space-y-3"
-          onSubmit={form.handleSubmit((values) => {
-            setDraft(values as RuleForm);
-          })}
-        >
+        <form className="space-y-3" onSubmit={submitRule} noValidate>
           <Field label="Rule name" required error={form.formState.errors.name?.message}>
             {(id) => <TextInput id={id} {...form.register('name')} placeholder="Pune salon offer hunters" />}
           </Field>
@@ -338,8 +350,8 @@ export default function SignalsPage() {
             {(id) => <TextInput id={id} {...form.register('query')} placeholder="salon offer pune" />}
           </Field>
           <Toggle
-            checked={draft.enabled}
-            onCheckedChange={(on) => setDraft((prev) => ({ ...prev, enabled: on }))}
+            checked={Boolean(enabledDraft)}
+            onCheckedChange={(on) => form.setValue('enabled', on, { shouldDirty: true })}
             label="Collect on this cadence"
           />
           {editing ? (

@@ -43,8 +43,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.config import Settings
 from app.core.errors import REQUEST_ID_STATE, ErrorCode, error_response, register_handlers
 from app.deps import API_PREFIX
-from app.routers import (auth, competitors, connect, crm, enrich, industry, jobs, leads, lists, map, ops, org,
-                         sessions, signals, stream, taps)
+from app.routers import (auth, competitors, connect, crm, enrich, inbox, industry, jobs, leads, lists, map, ops, org,
+                         outreach, sessions, signals, stream, taps, whatsapp)
 from app.routers.ops import VERSION
 from app.services.bootstrap import build_services, start_services, stop_services
 from app.services.container import Services
@@ -192,6 +192,9 @@ ROUTERS: tuple[tuple[APIRouter, str], ...] = (
     (org.org_router, "org admin"),
     (industry.router, "industry signals"),
     (connect.router, "connect"),
+    (whatsapp.router, "whatsapp"),
+    (outreach.router, "outreach"),
+    (inbox.router, "inbox"),
 )
 
 

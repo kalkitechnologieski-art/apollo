@@ -38,7 +38,7 @@ export function Panel({
 }) {
   return (
     <section className={`kk-panel ${className ?? ''}`}>
-      <div className="flex items-start justify-between gap-3 border-b kk-hairline px-4 py-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b kk-hairline px-4 py-2.5">
         <div>
           <h2 className="text-sm font-medium text-parchment">{title}</h2>
           {hint ? <p className="mt-0.5 text-2xs text-muted">{hint}</p> : null}

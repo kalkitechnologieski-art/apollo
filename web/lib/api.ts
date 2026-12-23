@@ -510,10 +510,16 @@ export const api = {
 
   platform: {
     orgs: () => request<Page<Org>>('GET', '/orgs'),
-    approveOrg: (id: string) => request<Org>('POST', `/orgs/${encodeURIComponent(id)}/approve`, { body: {} }),
-    suspendOrg: (id: string) => request<Org>('POST', `/orgs/${encodeURIComponent(id)}/suspend`, { body: {} }),
-    impersonate: (id: string) =>
-      request<{ child_session_jti?: string; redirect_to?: string }>('POST', `/orgs/${encodeURIComponent(id)}/impersonate`, { body: {} }),
+    approveOrg: (id: string, body?: { plan_id?: string }) =>
+      request<Org>('POST', `/orgs/${encodeURIComponent(id)}/approve`, { body: body ?? {} }),
+    suspendOrg: (id: string, body?: { reason?: string }) =>
+      request<Org>('POST', `/orgs/${encodeURIComponent(id)}/suspend`, { body: body ?? {} }),
+    impersonate: (id: string, body?: { role?: 'founder' | 'operator' | 'viewer'; reason?: string }) =>
+      request<{ child_session_jti?: string; redirect_to?: string }>(
+        'POST',
+        `/orgs/${encodeURIComponent(id)}/impersonate`,
+        { body: body ?? {} },
+      ),
     abandonImpersonation: (id: string) =>
       request<null>('POST', `/orgs/${encodeURIComponent(id)}/abandon-impersonation`, { body: {} }),
     /** Gap G3 — §6 has org_requests, §5 has no read for pending requests. */

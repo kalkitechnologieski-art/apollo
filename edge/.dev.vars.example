@@ -1,0 +1,8 @@
+# Copy to .dev.vars for `wrangler dev` (never commit .dev.vars).
+# Offline/dev: bypass Turnstile so forms can be tested without Cloudflare.
+TURNSTILE_BYPASS=true
+TURNSTILE_SECRET_KEY=
+# Leave empty to exercise the queue consumer's dry-run path.
+VPS_INGEST_URL=
+VPS_INGEST_TOKEN=
+

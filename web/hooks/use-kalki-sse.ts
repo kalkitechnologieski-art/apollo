@@ -70,7 +70,9 @@ function announce(event: KalkiStreamEvent): void {
       const ref = String(d.job_id ?? '');
       const status = String(d.status ?? '');
       pushToast({
-        id: `job-${ref}-${status}`,
+        // One id per job: each update replaces the previous line instead of leaving a
+        // forever-pending "Job running" toast behind when the job finishes.
+        id: `job-${ref}`,
         tone: status === 'failed' || status === 'sniped_oom' ? 'bad' : status === 'done' ? 'good' : 'neutral',
         title:
           status === 'done'
@@ -88,7 +90,7 @@ function announce(event: KalkiStreamEvent): void {
     }
     case 'session_alert':
       pushToast({
-        id: `session-${d.session_id}-${d.state}`,
+        id: `session-${d.session_id}`,
         tone: d.state === 'needs_verify' ? 'warn' : 'bad',
         title: 'Collection session needs you',
         body: String(d.message ?? ''),

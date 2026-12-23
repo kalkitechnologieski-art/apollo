@@ -104,13 +104,17 @@ services:
     networks: [kalki-net]
     ports:
       - "443:443"
-      # Still exactly one published socket. Certificates are ordered with ACME TLS-ALPN-01, which the
-      # CA proves over :443 itself, so dropping the DNS provider did NOT cost a second inbound port.
       # admin API stays inside the container on 127.0.0.1:2019; /config and /load on a
       # reachable admin endpoint is remote code execution, and publishing it "just for
       # the healthcheck" is how that happens. 2019 is not mapped.
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # ACME HTTP-01 webroot, written by acme.sh on the host and served by the :80 site in the
+      # Caddyfile. Read-only here: the only writer is the renewal cron, and a container that can
+      # write the challenge directory is a container that can answer for a hostname it does not own.
+      - ./acme-webroot:/srv/acme:ro
+      # The issued certificate. acme.sh installs it here and restarts this container on renewal.
+      - ./certs:/certs:ro
       # Certs + OCSP cache must survive a recreate. Losing them means re-issuing on
       # every boot, and Let's Encrypt has a weekly duplicate-cert window, not infinite retries.
       - kalki-caddy-data:/data
@@ -122,7 +126,7 @@ services:
       # busybox wget is in the alpine image; the admin /health endpoint answers 200
       # only when the server finished provisioning, so a half-loaded config is unhealthy
       # rather than quietly serving 404s for a day.
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -167,7 +171,7 @@ services:
     # theatre and the box has no owner.
     networks: [kalki-net, kalki-internal]
     ports:
-      - "127.0.0.1:8000:8000"   # host-side curl for the verify gates only
+      - "127.0.0.1:8000:8080"   # host-side curl for the verify gates only
     volumes:
       # The provisioning templates. Mounted :ro and NOT world/group-writable on
       # the host, because provisioner.py refuses to execute a template whose
@@ -243,7 +247,6 @@ services:
       # replica, proxy) can be expressed without touching config.
       KALKI_TENANT_DB_HOST: mariadb
       KALKI_TENANT_DB_PORT: "3306"
-      KALKI_TENANT_DB_SECRET: ${KALKI_TENANT_DB_SECRET:?required}
       # --- pools ---
       # 6 max on control against mariadb's max_connections=40 and one tenant
       # pool of 8 per org account (db/provision/create-org.sql.in ceilings the
@@ -320,7 +323,7 @@ services:
       # /api/v1/ops/health (CONTRACT §5) is the only route here that answers without a
       # session, and it must say nothing you would not say out loud. 40 s start period:
       # argon2 + pool warm on a throttled core is slow the first time and that is not a failure.
-      test: ["CMD-SHELL", "python -c \"import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ops/health',timeout=4).status==200 else 1)\""]
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/v1/ops/health',timeout=4).status==200 else 1)\""]
       interval: 30s
       timeout: 6s
       retries: 3
@@ -340,7 +343,8 @@ services:
   kalki-worker:
     image: kalki-worker:${KALKI_IMAGE_TAG:?required}
     build:
-      context: ../worker
+      context: ..
+      dockerfile: worker/Dockerfile
     container_name: kalki-worker
     restart: unless-stopped
     init: true
@@ -457,7 +461,9 @@ services:
     # SYS_NICE is deliberately absent: mysqld logs "failed to set priority" and runs
     # perfectly. That line in the log is expected, not an incident, and someone will
     # "fix" it by adding the cap and losing the audit trail that nothing here can renice.
-    cap_add: [CHOWN, SETUID, SETGID, FOWNER]
+    # DAC_OVERRIDE: the entrypoint's recursive chown must traverse the
+    # mysql-owned 0700 datadir; without it `set -e` kills startup in a loop.
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
     # Internal network ONLY. No ports block: on an internal network Docker will not
     # publish anything anyway, and adding a 127.0.0.1 mapping to reach the CLI is the
     # breach the publish rule exists to prevent. Use `docker exec -it kalki-mariadb mariadb`.

@@ -59,8 +59,10 @@ class ErrorCode:
     WEBHOOK_SIGNATURE_INVALID = "webhook_signature_invalid"
     WEBHOOK_REPLAY = "webhook_replay"
     SERVICE_UNAVAILABLE = "service_unavailable"
+    JOB_NOT_IMPLEMENTED = "job_not_implemented"
     UNSUPPORTED_MEDIA = "unsupported_media_type"
     METHOD_NOT_ALLOWED = "method_not_allowed"
+    PROVIDER_NOT_CONFIGURED = "provider_not_configured"
 
 
 class ApiError(Exception):

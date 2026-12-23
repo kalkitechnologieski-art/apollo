@@ -11,6 +11,7 @@ import { slugStamp } from '../../../lib/format';
 import type { LeadSearchQuery } from '../../../lib/api';
 import { useLeads, useSavedViews, useSelection, useLeadRowPatcher } from '../../../hooks/use-leads';
 import { usePermission, useSession } from '../../../hooks/use-permission';
+import { useAction } from '../../../hooks/use-action';
 import { ActionButton } from '../../../components/action-button';
 import { KalkiTable, tableColumnIds } from '../../../components/kalki-table';
 import { LeadDrawer } from '../../../components/lead-drawer';
@@ -65,10 +66,17 @@ export default function LeadsPage() {
   const patchRows = useLeadRowPatcher();
   const views = useSavedViews();
   const leads = useLeads(filters);
+  const saveViewRun = useAction('views.save');
 
   useEffect(() => {
     const stored = readStoredVisibility();
     if (stored) setVisibility(stored);
+  }, []);
+
+  // The map popup links here as /leads?open=<entity_id>: honour it instead of dropping it.
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get('open');
+    if (wanted) setOpenId(wanted);
   }, []);
 
   useEffect(() => {
@@ -93,8 +101,16 @@ export default function LeadsPage() {
 
   const exportName = `${slugStamp(org8 ?? 'leads')}-${slugStamp(draft || filters.crm_stage || 'all')}.csv`;
 
+  const submitView = form.handleSubmit(async (values) => {
+    const result = await saveViewRun.run({
+      body: { name: values.name, columns: shownColumns, filters: activeQuery, scope: values.scope },
+      invalidate: [['views']],
+    });
+    if (result !== null) setSaveView(false);
+  });
+
   return (
-    <div className="space-y-4">
+    <div className="ux-stagger space-y-4">
       <PageHeader
         title="Leads"
         blurb="Every consumer the collectors resolved into your workspace, with the evidence attached to each one."
@@ -203,7 +219,17 @@ export default function LeadsPage() {
         columnVisibility={visibility}
         onColumnVisibilityChange={setVisibility}
         empty={
-          draft || filters.crm_stage ? (
+          leads.isError ? (
+            <EmptyState
+              title="Leads could not be loaded"
+              nextStep="Retry the read. If it keeps failing, check that you are still signed in and that the API lane is up on the overview screen before assuming there are no leads."
+              action={
+                <Button onClick={() => void leads.refetch()} pending={leads.isFetchingNextPage}>
+                  Try again
+                </Button>
+              }
+            />
+          ) : draft || filters.crm_stage || filters.entity_role !== 'consumer' ? (
             <EmptyState
               title="No lead matches this filter"
               nextStep="Clear the stage or search term. Consumers arrive from signal rules, so if the whole view is empty, check that at least one rule is enabled on the signals screen."
@@ -240,7 +266,7 @@ export default function LeadsPage() {
               value={bulkStage}
               disabled={!can('lead.write') || selection.count === 0}
               onChange={(event) => setBulkStage(event.target.value)}
-              className="h-7 w-32 text-2xs"
+              className="ux-tap min-h-7 w-32 text-2xs"
             >
               {CRM_STAGES.map((stage) => (
                 <option key={stage} value={stage}>
@@ -294,22 +320,13 @@ export default function LeadsPage() {
             <Button variant="ghost" onClick={() => setSaveView(false)}>
               Not now
             </Button>
-            <ActionButton
-              action="views.save"
-              variant="primary"
-              body={{
-                name: form.getValues('name'),
-                columns: shownColumns,
-                filters: activeQuery,
-                scope: form.getValues('scope'),
-              }}
-              invalidate={[['views']]}
-              onDone={() => setSaveView(false)}
-            />
+            <Button variant="primary" pending={saveViewRun.isPending} onClick={() => void submitView()}>
+              Save view
+            </Button>
           </>
         }
       >
-        <form className="space-y-3" onSubmit={form.handleSubmit(() => setSaveView(false))}>
+        <form className="space-y-3" onSubmit={submitView}>
           <Field label="View name" required error={form.formState.errors.name?.message}>
             {(id) => <TextInput id={id} {...form.register('name')} placeholder="Ready to work · Mumbai" />}
           </Field>

@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   Command,
   GaugeCircle,
@@ -19,6 +20,7 @@ import {
   Swords,
   Tag,
   Users,
+  X,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { api } from '../lib/api';
@@ -43,15 +45,23 @@ const NAV = [
   { href: '/settings', label: 'Settings', icon: KeyRound, capability: 'org.read' as const },
 ];
 
+/** The thumb-zone five: the destinations a phone user opens all day. */
+const MOBILE_HREFS = ['/', '/leads', '/map', '/taps', '/settings'] as const;
+
+function isActive(pathname: string, href: string): boolean {
+  return href === '/' ? pathname === '/' : pathname.startsWith(href);
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const queryClient = useQueryClient();
   const { can } = usePermission();
-  const { brand, isPlatformAdmin, impersonating } = useSession();
+  const { brand, isPlatformAdmin, impersonating, me } = useSession();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
-  const { state } = useKalkiSse({ enabled: true });
+  // On the platform plane there may be no tenant to subscribe to; the stream opens only with one.
+  const { state } = useKalkiSse({ enabled: Boolean(me?.active_org_id) });
 
   const waiting = useQuery({
     queryKey: ['taps', 'staged-count'],
@@ -60,7 +70,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return (page.items ?? []).filter((tap) => tap.status === 'staged').length;
     },
     refetchInterval: 30_000,
-    enabled: can('tap.read'),
+    enabled: can('tap.read') && Boolean(me?.active_org_id || impersonating),
   });
 
   const endSession = () => {
@@ -68,6 +78,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     queryClient.clear();
     router.replace('/login');
   };
+
+  const allowed = NAV.filter((item) => can(item.capability));
+  const mobileItems = MOBILE_HREFS.map((href) => allowed.find((item) => item.href === href)).filter(
+    (item): item is (typeof NAV)[number] => Boolean(item),
+  );
 
   return (
     <div className="flex min-h-dvh">
@@ -97,15 +112,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
-        <nav aria-label="Workspace" className="flex-1 space-y-0.5 overflow-y-auto p-2">          {NAV.filter((item) => can(item.capability)).map((item) => {
-            const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+        <nav aria-label="Workspace" className="flex-1 space-y-0.5 overflow-y-auto p-2">
+          {allowed.map((item) => {
+            const active = isActive(pathname, item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
                 className={clsx(
-                  'flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-sm transition-colors',
+                  'ux-press flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-sm transition-colors',
                   active
                     ? 'bg-obsidian-800 text-parchment shadow-[inset_2px_0_0_0_var(--color-gold-500)]'
                     : 'text-muted hover:bg-obsidian-850 hover:text-parchment',
@@ -127,8 +143,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <p className="kk-label px-2.5 pb-1">Platform</p>
               <Link
                 href="/admin"
+                aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
                 className={clsx(
-                  'flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-sm',
+                  'ux-press flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-sm',
                   pathname.startsWith('/admin')
                     ? 'bg-obsidian-800 text-parchment shadow-[inset_2px_0_0_0_var(--color-gold-500)]'
                     : 'text-muted hover:bg-obsidian-850 hover:text-parchment',
@@ -151,10 +168,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <ImpersonationBanner />
 
-        <header className="sticky top-0 z-20 flex flex-wrap items-center gap-3 border-b kk-hairline bg-obsidian-900/85 px-4 py-2.5 backdrop-blur">
+        <header className="ux-safe-top sticky top-0 z-20 flex flex-wrap items-center gap-2 border-b kk-hairline bg-obsidian-900/85 px-3 py-2 backdrop-blur sm:gap-3 sm:px-4 sm:py-2.5">
           <button
             type="button"
-            className="inline-flex items-center justify-center rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 p-2 text-muted lg:hidden"
+            className="ux-tap inline-flex min-h-9 min-w-9 items-center justify-center rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 p-2 text-muted ux-press lg:hidden"
             aria-label="Open navigation"
             aria-expanded={navOpen}
             onClick={() => setNavOpen(true)}
@@ -166,38 +183,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="ml-auto flex items-center gap-2 rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 px-2.5 py-1.5 text-sm text-muted hover:text-parchment"
+            className="ux-tap ux-press ml-auto flex items-center gap-2 rounded-[var(--radius-md)] border kk-hairline bg-obsidian-850 px-2.5 py-1.5 text-sm text-muted hover:text-parchment"
+            title="Command palette (Ctrl+K or ⌘K)"
+            aria-keyshortcuts="Control+K Meta+K"
           >
             <Command className="size-3.5" aria-hidden />
-            Search or run
-            <kbd className="kk-num rounded border border-obsidian-600 px-1 text-2xs text-faint">⌘K</kbd>
+            <span className="hidden sm:inline">Search or run</span>
+            <kbd className="kk-num hidden rounded border border-obsidian-600 px-1 text-2xs text-faint sm:inline">
+              Ctrl K
+            </kbd>
           </button>
 
           <LiveState state={state} />
 
-          <div className="flex items-center gap-2">
-            <ActionButton
-              action="auth.signout"
-              variant="ghost"
-              size="sm"
-              icon={<LogOut className="size-4" aria-hidden />}
-              onDone={endSession}
-            />
-          </div>
+          <ActionButton
+            action="auth.signout"
+            variant="ghost"
+            size="sm"
+            iconOnlyOnMobile
+            icon={<LogOut className="size-4" aria-hidden />}
+            onDone={endSession}
+          />
         </header>
 
-        <main id="kalki-main" className="min-w-0 flex-1 px-4 py-5 lg:px-6">
-          {children}
+        <main id="kalki-main" className="min-w-0 flex-1 px-4 py-5 pb-24 lg:px-6 lg:pb-6">
+          <div key={pathname} className="ux-view-enter">
+            {children}
+          </div>
         </main>
       </div>
 
-      {navOpen ? (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Workspace navigation">
-          <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-obsidian-950/75 backdrop-blur-sm" onClick={() => setNavOpen(false)} />
-          <nav className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col gap-0.5 overflow-y-auto border-r kk-hairline bg-obsidian-950 p-2">
-            <p className="kk-label px-2.5 pb-1 pt-2">{brand?.org_name ?? 'KALKI OS'}</p>
-            {NAV.filter((item) => can(item.capability)).map((item) => {
-              const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+      {/* Mobile navigation is a Radix dialog, so focus trap, Esc and scroll lock come for free. */}
+      <Dialog.Root open={navOpen} onOpenChange={setNavOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="ux-overlay fixed inset-0 z-40 bg-obsidian-950/75 backdrop-blur-sm lg:hidden" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className="ux-nav-drawer fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col gap-0.5 overflow-y-auto border-r kk-hairline bg-obsidian-950 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden"
+          >
+            <div className="flex items-center justify-between px-2.5 pb-1 pt-2">
+              <Dialog.Title className="kk-label">{brand?.org_name ?? 'KALKI OS'}</Dialog.Title>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="Close navigation"
+                  className="ux-tap -mr-1 inline-flex min-h-9 min-w-9 items-center justify-center rounded-[var(--radius-sm)] text-muted hover:bg-obsidian-850 hover:text-parchment"
+                >
+                  <X className="size-4" aria-hidden />
+                </button>
+              </Dialog.Close>
+            </div>
+            {allowed.map((item) => {
+              const active = isActive(pathname, item.href);
               return (
                 <Link
                   key={item.href}
@@ -206,7 +243,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   aria-current={active ? 'page' : undefined}
                   className={clsx(
                     'flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2.5 text-sm',
-                    active ? 'bg-obsidian-800 text-parchment shadow-[inset_2px_0_0_0_var(--color-gold-500)]' : 'text-muted hover:bg-obsidian-850 hover:text-parchment',
+                    active
+                      ? 'bg-obsidian-800 text-parchment shadow-[inset_2px_0_0_0_var(--color-gold-500)]'
+                      : 'text-muted hover:bg-obsidian-850 hover:text-parchment',
                   )}
                 >
                   <item.icon className="size-4 shrink-0" aria-hidden />
@@ -214,8 +253,38 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
               );
             })}
-          </nav>
-        </div>
+            {isPlatformAdmin && !impersonating ? (
+              <Link
+                href="/admin"
+                onClick={() => setNavOpen(false)}
+                className="flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2.5 text-sm text-muted hover:bg-obsidian-850 hover:text-parchment"
+              >
+                <LayoutGrid className="size-4 shrink-0" aria-hidden />
+                <span className="flex-1 truncate">Organisations</span>
+              </Link>
+            ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Thumb-zone tab bar: only rendered for phones/tablets. */}
+      {mobileItems.length > 0 ? (
+        <nav aria-label="Primary" className="ux-bottom-nav lg:hidden">
+          {mobileItems.map((item) => {
+            const active = isActive(pathname, item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? 'page' : undefined}
+                className="ux-bottom-link ux-press"
+              >
+                <item.icon className="size-5" aria-hidden />
+                {item.label.split(' ')[0]}
+              </Link>
+            );
+          })}
+        </nav>
       ) : null}
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
@@ -231,7 +300,9 @@ function LiveState({ state }: { state: ReturnType<typeof useKalkiSse>['state'] }
         ? { label: 'Connecting', color: 'var(--color-verdict-warn)' }
         : state === 'stale'
           ? { label: 'Stream idle', color: 'var(--color-verdict-warn)' }
-          : { label: 'Stream closed', color: 'var(--color-verdict-no)' };
+          : state === 'off'
+            ? { label: 'Not subscribed', color: 'var(--color-faint)' }
+            : { label: 'Stream closed', color: 'var(--color-verdict-no)' };
 
   return (
     <p

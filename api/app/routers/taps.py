@@ -23,7 +23,7 @@ from app.deps import (PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, accepted, enfo
                       profile, require_roles, services_of, tenant_repo)
 from app.schemas.ops import TapConsumeRequest, TapDecisionRequest, TapOut, TapStageRequest
 from app.services import taps as tap_flow
-from app.services.arq_submit import JOB_TAP_EXECUTE, submit_and_record
+from app.services.arq_submit import JOB_TAP_EXECUTE, require_supported, submit_and_record
 from app.services.ports import TenantRepo
 
 router = APIRouter(prefix="/taps", tags=["taps"])
@@ -93,8 +93,8 @@ async def consume_tap(request: Request, tap_id: str, body: TapConsumeRequest,
     """Execute the approved thing. The capability arrives by header; nothing else authorises this.
 
     A CRM record write runs here because it is a sync between two of our own systems. Anything in
-    a human-facing lane (`email`, `official`) is handed to the worker with the capability: the
-    gateway is never the thing that messages a person.
+    a human-facing lane (`email`, `official`) is refused until the worker implements it: the
+    gateway is never the thing that messages a person, and a 501 must not burn the capability.
     """
     svc = services_of(request)
     if principal.role not in ("founder", "operator"):
@@ -108,9 +108,13 @@ async def consume_tap(request: Request, tap_id: str, body: TapConsumeRequest,
     # redemption must verify against those same three, read back from the row and never from the
     # caller. Passing the request's own path would let an approval for one endpoint authorise
     # another, and passing nothing raises before the signature is ever looked at.
+    lane = str(row.get("lane") or "manual")
+    if lane in tap_flow.HUMAN_LANES:
+        # Checked before the capability is claimed: a 501 after redemption would burn the
+        # owner's single-use approval and still execute nothing.
+        require_supported(JOB_TAP_EXECUTE)
     await tap_flow.redeem(request, svc, repo, capability=capability, tap=row, body=body.body,
                           action=str(row.get("action") or ""), path=str(row.get("path") or ""))
-    lane = str(row.get("lane") or "manual")
     if lane in tap_flow.HUMAN_LANES:
         job_id = await submit_and_record(svc, JOB_TAP_EXECUTE, org8=repo.org8, kind=JOB_TAP_EXECUTE,
                                         args={"org_id": repo.org_id, "tap_id": tap_id, "lane": lane,

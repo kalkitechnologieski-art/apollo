@@ -28,11 +28,11 @@ export function Modal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-obsidian-950/80" />
+        <Dialog.Overlay className="ux-overlay fixed inset-0 z-50 bg-obsidian-950/80 backdrop-blur-[2px]" />
         <Dialog.Content
           className={clsx(
-            'kk-panel fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
-            'max-h-[min(86dvh,46rem)] overflow-y-auto p-5',
+            'kk-panel ux-modal fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
+            'max-h-[min(86dvh,46rem)] overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]',
             width,
           )}
         >
@@ -43,12 +43,12 @@ export function Modal({
                 <Dialog.Description className="mt-1 text-sm text-muted">{description}</Dialog.Description>
               ) : null}
             </div>
-            <IconButton label="Close" onClick={() => onOpenChange(false)} className="border-transparent">
+            <IconButton label="Close" onClick={() => onOpenChange(false)} className="ux-tap border-transparent">
               <X className="size-4" aria-hidden />
             </IconButton>
           </div>
           {children}
-          {footer ? <div className="mt-5 flex items-center justify-end gap-2 border-t kk-hairline pt-4">{footer}</div> : null}
+          {footer ? <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t kk-hairline pt-4">{footer}</div> : null}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -73,26 +73,27 @@ export function Drawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-obsidian-950/70" />
+        <Dialog.Overlay className="ux-overlay fixed inset-0 z-40 bg-obsidian-950/70 backdrop-blur-[2px]" />
         <Dialog.Content
+          aria-describedby={undefined}
           className={clsx(
-            'fixed right-0 top-0 z-50 flex h-dvh w-full max-w-[58rem] flex-col border-l kk-hairline bg-obsidian-850',
+            'ux-drawer fixed right-0 top-0 z-50 flex h-dvh w-full max-w-[58rem] flex-col border-l kk-hairline bg-obsidian-850',
             'shadow-[var(--shadow-pop)]',
           )}
         >
-          <div className="flex items-start justify-between gap-4 border-b kk-hairline px-5 py-4">
+          <div className="flex items-start justify-between gap-4 border-b kk-hairline px-5 py-4 pt-[max(1rem,env(safe-area-inset-top))]">
             <div className="min-w-0">
               <Dialog.Title className="truncate text-lg">{title}</Dialog.Title>
               {subtitle ? <div className="mt-0.5 text-sm text-muted">{subtitle}</div> : null}
             </div>
             <div className="flex items-center gap-2">
               {aside}
-              <IconButton label="Close lead" onClick={() => onOpenChange(false)} className="border-transparent">
+              <IconButton label="Close lead" onClick={() => onOpenChange(false)} className="ux-tap border-transparent">
                 <X className="size-4" aria-hidden />
               </IconButton>
             </div>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

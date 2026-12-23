@@ -3,6 +3,7 @@ import { Clock3, Hash, Quote } from 'lucide-react';
 import { clsx } from 'clsx';
 import type { TapAction, TapRow } from '../types/api';
 import { countdownLabel, num, secondsLeft, clock } from '../lib/format';
+import { dismissToast } from '../lib/toast';
 import { ActionButton } from './action-button';
 import { StatusPill } from './status-pill';
 
@@ -30,6 +31,11 @@ export function TapCard({ tap, onDecision }: { tap: TapRow; onDecision?: () => v
 
   const remaining = secondsLeft(tap.expires_at, now);
   const expired = tap.status === 'staged' && remaining <= 0;
+
+  // The window closed: pull the sticky "Approval waiting" toast instead of leaving a dead control.
+  useEffect(() => {
+    if (expired) dismissToast(`tap-${tap.tap_id}`);
+  }, [expired, tap.tap_id]);
   const copy = ACTION_COPY[tap.action] ?? { subject: 'action', verb: 'run' };
   const recipientText = `${num(tap.recipients)} recipient${tap.recipients === 1 ? '' : 's'}`;
   const share = Math.max(0, Math.min(1, remaining / 60));
@@ -91,8 +97,11 @@ export function TapCard({ tap, onDecision }: { tap: TapRow; onDecision?: () => v
             <p className="kk-num mt-1 text-xl text-gold-500">{countdownLabel(remaining)}</p>
             <div className="mt-2 h-1 overflow-hidden rounded-full bg-obsidian-700" aria-hidden>
               <div
-                className={clsx('h-full transition-[width] duration-500', remaining < 15 ? 'bg-verdict-no' : 'bg-gold-500')}
-                style={{ width: `${share * 100}%` }}
+                className={clsx(
+                  'h-full origin-left transition-transform duration-500',
+                  remaining < 15 ? 'bg-verdict-no' : 'bg-gold-500',
+                )}
+                style={{ transform: `scaleX(${share})` }}
               />
             </div>
             <p className="mt-2 text-2xs leading-relaxed text-muted">

@@ -23,6 +23,8 @@
 -- ---------------------------------------------------------------------
 -- 1. the pack
 -- ---------------------------------------------------------------------
+USE `{{SCHEMA}}`;
+
 INSERT INTO industry_packs
   (id, org_id, code, label, family, icp_json, weights_json, lexicon_json, is_default, enabled, notes)
 VALUES

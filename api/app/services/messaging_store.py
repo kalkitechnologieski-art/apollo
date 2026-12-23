@@ -41,7 +41,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from app.core.db import Db, epoch_to_dt, ip_bytes, to_epoch, utcnow
 from app.core.errors import ApiError, ErrorCode
-from app.core.security import hmac_hex, new_id
+from app.core.security import b64d, b64e, hmac_hex, new_id
 from app.services.ports import ControlRepo, TenantRepo
 from app.services.taps import body_hash, canonical_json
 
@@ -89,7 +89,7 @@ EVENT_TYPES = frozenset({"sent", "delivered", "read", "failed", "received", "rea
 REFUSAL_CODES = frozenset({
     "binding_missing", "consent_required", "consent_withdrawn", "target_unreachable", "template_missing",
     "template_not_approved", "template_variables", "automation_disabled", "daily_cap_exhausted",
-    "hourly_cap_exhausted", "min_spacing", "outside_send_window",
+    "hourly_cap_exhausted", "min_spacing", "outside_send_window", "outside_service_window",
 })
 
 # --------------------------------------------------------------------------------------
@@ -136,11 +136,12 @@ BINDING_COLUMNS = ("id, org_id, binding_kind, wa_account_ref, phone_number_ref, 
                    "verified_business, limit_tier, limit_daily, quality_rating, status, credential_ref, "
                    "webhook_state, last_error_code, connected_at, disconnected_at, created_at, updated_at")
 BINDING_INSERT = (
-    "INSERT INTO wa_bindings (id, org_id, binding_kind, wa_account_ref, phone_number_ref, display_name, "
-    "verified_business, limit_tier, status, credential_ref, webhook_state, created_by) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+    "INSERT INTO wa_bindings (id, org_id, binding_kind, wa_account_ref, phone_number_ref, phone_e164, "
+    "display_name, verified_business, limit_tier, status, credential_ref, webhook_state, created_by) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 BINDING_LIST = f"SELECT {BINDING_COLUMNS} FROM wa_bindings WHERE org_id = %s ORDER BY created_at DESC LIMIT %s"
+BINDING_GET = f"SELECT {BINDING_COLUMNS} FROM wa_bindings WHERE org_id = %s AND id = %s"
 # A browser-confirmed connection is written already `connected`: `chk_binding_connected_complete`
 # demands phone_e164 + connected_at in the same statement, and `chk_binding_phone_shape` refuses the
 # '+' a display number carries — the adapter strips it to digits before this is called.
@@ -152,6 +153,20 @@ BINDING_CONNECT_INSERT = (
 BINDING_DISCONNECT = (
     "UPDATE wa_bindings SET status = 'disconnected', disconnected_at = %s, last_error_code = %s, "
     "credential_ref = %s WHERE org_id = %s AND id = %s AND status <> 'disconnected'"
+)
+BINDING_DISCONNECT_ONE = (
+    "UPDATE wa_bindings SET status = 'disconnected', disconnected_at = %s, last_error_code = %s, "
+    "credential_ref = NULL WHERE org_id = %s AND id = %s AND status <> 'disconnected'"
+)
+#: One statement for the editable columns. `COALESCE` is what makes a partial update partial:
+#: None means "leave it", and the caller that must clear a column (a disconnect) uses its own
+#: statement above rather than overloading this one. Column names are literals here; only values bind.
+BINDING_UPDATE = (
+    "UPDATE wa_bindings SET display_name = COALESCE(%s, display_name), "
+    "limit_tier = COALESCE(%s, limit_tier), wa_account_ref = COALESCE(%s, wa_account_ref), "
+    "phone_number_ref = COALESCE(%s, phone_number_ref), phone_e164 = COALESCE(%s, phone_e164), "
+    "credential_ref = COALESCE(%s, credential_ref), webhook_state = COALESCE(%s, webhook_state) "
+    "WHERE org_id = %s AND id = %s"
 )
 
 TEMPLATE_COLUMNS = ("id, org_id, name, language, category, status, rejection_reason, variable_count, "
@@ -182,6 +197,27 @@ CONVERSATION_GET = f"SELECT {CONVERSATION_COLUMNS} FROM conversations WHERE org_
 CONVERSATION_PATCH = (
     "UPDATE conversations SET status = %s, closed_at = %s WHERE org_id = %s AND id = %s AND status <> %s"
 )
+#: Keyset pagination, descending: `(last_activity_at, id)` is total because id is unique, so a
+#: row inserted while the client is paging can never be served twice or skipped. The cursor clause is
+#: one parenthesised predicate so it cannot swallow the filters beside it.
+CONVERSATION_PAGE = (
+    f"SELECT {CONVERSATION_COLUMNS} FROM conversations WHERE org_id = %s "
+    "AND (%s IS NULL OR status = %s) AND (%s IS NULL OR channel = %s) "
+    "AND (%s IS NULL OR (unread_count > 0) = %s) "
+    "AND (%s IS NULL OR last_activity_at < %s OR (last_activity_at = %s AND id < %s)) "
+    "ORDER BY last_activity_at DESC, id DESC LIMIT %s"
+)
+CONVERSATION_COUNT = (
+    "SELECT COUNT(*) AS total, COALESCE(SUM(unread_count), 0) AS unread FROM conversations "
+    "WHERE org_id = %s AND (%s IS NULL OR status = %s) AND (%s IS NULL OR channel = %s) "
+    "AND (%s IS NULL OR (unread_count > 0) = %s)"
+)
+CONVERSATION_ASSIGN = "UPDATE conversations SET assigned_to = %s WHERE org_id = %s AND id = %s"
+#: An explicit counter write is the one the trigger's BEFORE UPDATE contract expects: the trigger
+#: only fills in the close case when the app did not already decide. This is the app deciding.
+CONVERSATION_READ = (
+    "UPDATE conversations SET unread_count = 0 WHERE org_id = %s AND id = %s AND unread_count > 0"
+)
 
 MESSAGE_COLUMNS = ("id, org_id, tap_id, channel, to_preview, status, failure_code, provider_message_id, direction, "
                    "conversation_id, template_name, body_hash, tapped_by, tap_body_hash, queued_at, sent_at")
@@ -193,6 +229,15 @@ EVENT_LIST = (
     "SELECT id, org_id, message_id, conversation_id, provider_message_id, event_type, occurred_at, received_at, "
     "sequence FROM message_events WHERE org_id = %s AND conversation_id = %s ORDER BY occurred_at ASC LIMIT %s"
 )
+#: Ascending keyset for the receipt feed: `(occurred_at, id)` is the order the thread renders and
+#: the order a resumed client must not re-see.
+EVENT_PAGE = (
+    "SELECT id, org_id, message_id, conversation_id, provider_message_id, event_type, occurred_at, received_at, "
+    "sequence FROM message_events WHERE org_id = %s AND conversation_id = %s "
+    "AND (%s IS NULL OR occurred_at > %s OR (occurred_at = %s AND id > %s)) "
+    "ORDER BY occurred_at ASC, id ASC LIMIT %s"
+)
+OUTBOX_INSERT = "INSERT INTO outbox (org_id, kind, ref_id, payload) VALUES (%s, %s, %s, %s)"
 
 COUNTER_LAST = (
     "SELECT counter_date, channel, sent, failed, cap, first_at, last_at FROM daily_counters "
@@ -218,6 +263,10 @@ NAME_RE = re.compile(r"^[a-z0-9_]{1,120}$")
 LANG_RE = re.compile(r"^[a-z]{2}(_[A-Z]{2})?$")
 E164_RE = re.compile(r"^[1-9][0-9]{7,14}$")
 PLACEHOLDER_RE = re.compile(r"\{\{\d+\}\}")
+CURSOR_RE = re.compile(r"^([0-9]{1,12}):([A-Za-z0-9_-]{1,64})$")
+#: The outbox kinds `chk_outbox_kind` allows. A caller picks from this set, never from a string it
+#: built out of request content.
+OUTBOX_KINDS = frozenset({"new_consumer", "job_update", "session_alert", "tap_request"})
 
 #: Offsets this lane is asked for in practice. `worker/clock.py` treats IST as the flat +05:30 the
 #: DDL header says it is, so the default org and the worker's day key agree to the second.
@@ -364,6 +413,61 @@ def canonical_text(body: dict[str, Any]) -> str:
     return canonical_json(body)
 
 
+# --------------------------------------------------------------------------------------
+# cursor + response shaping, shared by /inbox and the thread feed
+# --------------------------------------------------------------------------------------
+
+def encode_cursor(at: Any, row_id: Any) -> str:
+    """`(instant, id)` -> opaque URL-safe cursor. Opaque only in the sense that a client must not
+    build one; it carries no secret and is fully validated on the way back in."""
+    return b64e(f"{to_epoch(at)}:{str(row_id)[:64]}".encode("ascii"))
+
+
+def decode_cursor(value: str | None) -> tuple[datetime, str] | None:
+    """The inverse, refusing everything `encode_cursor` cannot have produced.
+
+    Keyset paging reads the cursor as a bound parameter, so a malformed one is a 422 with a fixed
+    sentence rather than a driver error or a silently ignored filter.
+    """
+    if value is None or str(value).strip() == "":
+        return None
+    raw = str(value).strip()
+    if len(raw) > 200:
+        raise ApiError(422, ErrorCode.INVALID_BODY, "cursor is not recognised.")
+    try:
+        decoded = b64d(raw, limit=200).decode("ascii")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ApiError(422, ErrorCode.INVALID_BODY, "cursor is not recognised.") from exc
+    match = CURSOR_RE.fullmatch(decoded)
+    moment = epoch_to_dt(int(match.group(1))) if match else None
+    if match is None or moment is None:
+        raise ApiError(422, ErrorCode.INVALID_BODY, "cursor is not recognised.")
+    return moment, match.group(2)
+
+
+def shape_model(model: Any, row: Mapping[str, Any] | None, **overrides: Any) -> Any:
+    """Row dict -> response model, keeping only declared fields.
+
+    The store's row projections are supersets on purpose (they carry columns a router must not
+    echo, e.g. the template's internal variable list or the binding's full number). Filtering by
+    `model_fields` means adding a column to a SELECT can never widen a response by accident.
+    """
+    if row is None:
+        return None
+    merged = {**dict(row), **overrides}
+    return model(**{key: value for key, value in merged.items() if key in model.model_fields})
+
+
+def with_refusal(policy: dict[str, Any], refusal: Refusal) -> dict[str, Any]:
+    """A policy answer plus one more named reason. Never loosens: `allowed` only goes False."""
+    out = dict(policy)
+    out["refusals"] = list(policy.get("refusals") or []) + [refusal.as_dict()]
+    out["allowed"] = False
+    if out.get("next_allowed_at") is None and refusal.next_allowed_at is not None:
+        out["next_allowed_at"] = refusal.next_allowed_at
+    return out
+
+
 def build_store(svc: Any, repo: TenantRepo | None = None, *, org_id: str | None = None,
                 org8: str | None = None) -> MessagingStore:
     """The lane's only handle on the messaging tables, assembled from the composition root's slots.
@@ -386,6 +490,11 @@ def deployment_limits(svc: Any) -> dict[str, Any]:
             "send_window": (int(window[0]), int(window[1]))}
 
 
+def effective_limits(svc: Any, settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The org's numbers after the deployment ceiling: what a send would actually be metered by."""
+    return _limits(settings, deployment_limits(svc))
+
+
 async def org_limits(store: MessagingStore, svc: Any) -> dict[str, Any]:
     """`organization_settings`, or the blueprint's own numbers when a row has not been written yet.
 
@@ -405,6 +514,55 @@ def is_duplicate(exc: BaseException) -> bool:
     text = str(exc)
     return "1062" in text or "Duplicate entry" in text or type(exc).__name__ in ("IntegrityError",
                                                                                 "ProgrammingError")
+
+
+async def outreach_context(svc: Any, store: MessagingStore, *, entity_id: str, template_name: str,
+                           language: str = "en", variables: Sequence[str] = (), count: int = 1,
+                           template_required: bool = True, window_expires_at: int = 0) -> dict[str, Any]:
+    """Everything the policy gate reads, gathered once so preview, send and reply cannot drift.
+
+    All of it is a read: no counter is bumped, no tap is staged, no outbox row is written. The org
+    binding is the store's (session-derived) `org_id`; nothing here takes a tenant from the caller.
+    """
+    settings = await org_limits(store, svc)
+    deployment = deployment_limits(svc)
+    entity = await store.entity_target(entity_id)
+    template = await store.get_template(template_name, language) if template_name else None
+    binding = await store.live_binding()
+    consent = await store.consent(entity_id)
+    clock = local_now(settings.get("timezone"))
+    repo = store.repo
+    if repo is None:  # pragma: no cover - every request-path store is built with a repo
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Tenant data access is unavailable.")
+    used_today = int((await repo.counters(clock.day)).get(CHANNEL, 0))
+    last_send_at = await store.last_send_at(clock.day)
+    hour_attempts = await store.hour_attempts(utcnow() - timedelta(hours=1))
+    policy = await store.evaluate(
+        template=template, binding=binding, consent=consent, entity=entity, settings=settings,
+        used_today=used_today, last_send_at=last_send_at, hour_attempts=hour_attempts,
+        given_variables=len(variables), count=count, deployment=deployment,
+        template_required=template_required, window_expires_at=window_expires_at)
+    return {"settings": settings, "entity": entity, "template": template, "binding": binding,
+            "consent": consent, "clock": clock, "policy": policy,
+            "limits": _limits(settings, deployment)}
+
+
+def first_refusal(policy: Mapping[str, Any]) -> dict[str, Any]:
+    refusals = policy.get("refusals") or []
+    return dict(refusals[0]) if refusals else {}
+
+
+def refusal_error(policy: Mapping[str, Any]) -> ApiError:
+    """Policy answer -> the gateway's one error envelope, with the refusal's own stable code.
+
+    A refused outreach is a 409 (the request is well-formed; the org's state conflicts with it),
+    not a 403: the role was fine, the consent/binding/cap was not.
+    """
+    first = first_refusal(policy)
+    code = str(first.get("code") or "outreach_refused")
+    return ApiError(409, code, str(first.get("reason") or "This outreach is not allowed right now."),
+                    details={"refusal": code, "next_allowed_at": first.get("next_allowed_at") or
+                             policy.get("next_allowed_at")})
 
 
 # --------------------------------------------------------------------------------------
@@ -602,18 +760,25 @@ class MessagingStore:
         return None
 
     async def create_binding(self, binding: dict[str, Any], actor: str) -> dict[str, Any]:
-        """A `pending` row with the refs this instance actually has. `phone_e164` and `connected_at`
-        stay NULL: `chk_binding_connected_complete` forbids a connected row without a verified number,
-        and this lane cannot verify one without the provider's answer."""
+        """A `pending` row with the refs this instance actually has.
+
+        `connected_at` stays NULL: `chk_binding_connected_complete` forbids a connected row without a
+        provider-verified number, and a caller asserting a number is not verification. A supplied
+        `phone_e164` is stored (digits only, `chk_binding_phone_shape`) so the console can show its
+        tail, but the row's status is `pending` whatever the caller says.
+        """
         row = {**binding, "id": str(binding.get("id") or new_id()), "status": "pending"}
+        phone = str(row.get("phone_e164") or "")[:20] or None
         await self._tenant_write(BINDING_INSERT, (
             row["id"], self.org_id, str(row.get("binding_kind") or "cloud_api")[:16],
             str(row.get("wa_account_ref") or "")[:120] or None,
             str(row.get("phone_number_ref") or "")[:120] or None,
+            phone,
             str(row.get("display_name") or "")[:200] or None,
             1 if row.get("verified_business") else 0,
             str(row.get("limit_tier") or "")[:24] or None, "pending",
-            str(row.get("credential_ref") or "")[:36] or None, "unverified", actor or None))
+            str(row.get("credential_ref") or "")[:36] or None,
+            str(row.get("webhook_state") or "unverified")[:16], actor or None))
         return _row_binding({"id": row["id"], "org_id": self.org_id,
                              "binding_kind": str(row.get("binding_kind") or "cloud_api"),
                              "wa_account_ref": row.get("wa_account_ref"),
@@ -621,9 +786,11 @@ class MessagingStore:
                              "display_name": row.get("display_name"),
                              "verified_business": row.get("verified_business"),
                              "limit_tier": row.get("limit_tier"), "status": "pending",
-                             "credential_ref": row.get("credential_ref"), "webhook_state": "unverified",
+                             "credential_ref": row.get("credential_ref"),
+                             "webhook_state": str(row.get("webhook_state") or "unverified"),
                              "created_at": int(time.time()), "updated_at": int(time.time()),
-                             "connected_at": None, "disconnected_at": None, "phone_e164": None})
+                             "connected_at": None, "disconnected_at": None,
+                             "phone_e164": phone})
 
     async def connect_binding(self, binding: dict[str, Any], *, credential_id: str, actor: str) -> dict[str, Any]:
         """Insert a provider-confirmed binding as `connected` in one statement.
@@ -661,6 +828,34 @@ class MessagingStore:
                                              (utcnow(), reason[:48] or None, None, self.org_id, row["id"]))
         return done
 
+    async def latest_binding(self) -> dict[str, Any] | None:
+        """Newest row whatever its status: a disconnected account is still the one the console shows."""
+        rows = await self.list_bindings(1)
+        return rows[0] if rows else None
+
+    async def update_binding(self, binding_id: str, patch: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Update only the columns the binding surface owns. Absent/None means unchanged.
+
+        The column list is a literal in `BINDING_UPDATE`, so a request key can never become SQL text;
+        unknown keys are refused here rather than silently dropped.
+        """
+        allowed = ("display_name", "limit_tier", "wa_account_ref", "phone_number_ref", "phone_e164",
+                   "credential_ref", "webhook_state")
+        bounds = {"display_name": 200, "limit_tier": 24, "wa_account_ref": 120, "phone_number_ref": 120,
+                  "phone_e164": 20, "credential_ref": 36, "webhook_state": 16}
+        unknown = sorted(set(patch) - set(allowed))
+        if unknown:
+            raise ValueError(f"not a writable binding column: {unknown[0]}")
+        values = [str(patch[k])[:bounds[k]] if patch.get(k) is not None else None for k in allowed]
+        changed = await self._tenant_write(BINDING_UPDATE, (*values, self.org_id, binding_id))
+        if not changed:
+            return None
+        return await self._tenant_row(BINDING_GET, (self.org_id, binding_id))
+
+    async def disconnect_binding(self, binding_id: str, reason: str) -> int:
+        return await self._tenant_write(BINDING_DISCONNECT_ONE,
+                                        (utcnow(), reason[:48] or None, self.org_id, binding_id))
+
     # -- the template mirror --------------------------------------------------------------------
 
     async def list_templates(self, status: str | None, limit: int) -> list[dict[str, Any]]:
@@ -694,6 +889,36 @@ class MessagingStore:
         return await self._tenant_write(CONVERSATION_PATCH,
                                         (status, closed_at, self.org_id, conversation_id, status))
 
+    async def assign_conversation(self, conversation_id: str, assignee: str | None) -> int:
+        return await self._tenant_write(CONVERSATION_ASSIGN, (assignee or None, self.org_id, conversation_id))
+
+    async def mark_conversation_read(self, conversation_id: str) -> int:
+        """The rep opened the thread. An explicit zeroing is what the BEFORE UPDATE trigger expects;
+        it only invents the zero for a close when the app did not already decide."""
+        return await self._tenant_write(CONVERSATION_READ, (self.org_id, conversation_id))
+
+    async def conversation_page(self, *, status: str | None, channel: str | None,
+                                unread: bool | None, cursor: str | None, limit: int) -> dict[str, Any]:
+        decoded = decode_cursor(cursor)
+        moment, row_id = decoded if decoded else (None, None)
+        flag = None if unread is None else (1 if unread else 0)
+        rows = await self._tenant_rows(CONVERSATION_PAGE, (
+            self.org_id, status, status, channel, channel, flag, flag,
+            moment, moment, moment, row_id, max(1, min(limit, 100)) + 1))
+        page = rows[:max(1, min(limit, 100))]
+        has_more = len(rows) > len(page)
+        last = page[-1] if page else None
+        return {"items": [_row_conversation(r) for r in page], "has_more": has_more,
+                "next_cursor": (encode_cursor(last.get("last_activity_at"), last.get("id"))
+                                if has_more and last else None)}
+
+    async def conversation_counts(self, *, status: str | None, channel: str | None,
+                                  unread: bool | None) -> dict[str, int]:
+        flag = None if unread is None else (1 if unread else 0)
+        row = await self._tenant_row(CONVERSATION_COUNT, (
+            self.org_id, status, status, channel, channel, flag, flag)) or {}
+        return {"total": int(row.get("total") or 0), "unread": int(row.get("unread") or 0)}
+
     async def list_messages(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
         rows = await self._tenant_rows(MESSAGE_LIST, (self.org_id, conversation_id, max(1, min(limit, 500))))
         return [_row_message(r) for r in rows]
@@ -701,6 +926,20 @@ class MessagingStore:
     async def list_events(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
         rows = await self._tenant_rows(EVENT_LIST, (self.org_id, conversation_id, max(1, min(limit, 500))))
         return [_row_event(r) for r in rows]
+
+    async def event_page(self, conversation_id: str, *, cursor: str | None,
+                         limit: int) -> dict[str, Any]:
+        decoded = decode_cursor(cursor)
+        moment, row_id = decoded if decoded else (None, None)
+        rows = await self._tenant_rows(EVENT_PAGE, (
+            self.org_id, conversation_id, moment, moment, moment, row_id,
+            max(1, min(limit, 200)) + 1))
+        page = rows[:max(1, min(limit, 200))]
+        has_more = len(rows) > len(page)
+        last = page[-1] if page else None
+        return {"items": [_row_event(r) for r in page], "has_more": has_more,
+                "next_cursor": (encode_cursor(last.get("occurred_at"), last.get("id"))
+                                if has_more and last else None)}
 
     # -- the cap read ---------------------------------------------------------------------------
 
@@ -749,19 +988,38 @@ class MessagingStore:
                 "body_sha256": digest, "path": path, "method": "POST", "lane": TAP_LANE, "entity_id": entity_id,
                 "campaign_id": campaign_id, "created_at": now, "staged_at": now, "expires_at": now + STAGE_TTL_S}
 
+    async def record_outbox(self, kind: str, ref_id: str, payload: Mapping[str, Any]) -> int:
+        """The durable half of a notification: the SSE stream replays `outbox`, pubsub only wakes it.
+
+        `kind` is checked against the DDL's own four values and the payload against its 4 KB CHECK
+        here, so a caller sees a named refusal instead of a database error.
+        """
+        if kind not in OUTBOX_KINDS:
+            raise ValueError(f"outbox kind has no value {kind!r}")
+        blob = json.dumps(dict(payload), separators=(",", ":"), default=str)
+        if len(blob.encode("utf-8")) > 4096:
+            raise ApiError(413, ErrorCode.PAYLOAD_TOO_LARGE, "The outbox payload exceeds the limit.")
+        return await self._tenant_write(OUTBOX_INSERT, (self.org_id, kind, ref_id[:36] or None, blob))
+
     # -- policy ------------------------------------------------------------------------------------
 
     async def evaluate(self, *, template: dict[str, Any] | None, binding: dict[str, Any] | None,
                        consent: dict[str, Any] | None, entity: dict[str, Any] | None,
                        settings: Mapping[str, Any], used_today: int, last_send_at: int, hour_attempts: int,
                        given_variables: int = 0, count: int = 1,
-                       deployment: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                       deployment: Mapping[str, Any] | None = None,
+                       template_required: bool = True, window_expires_at: int = 0) -> dict[str, Any]:
         """The per-org gate, evaluated identically by preview, by send and by the thread reply.
 
         Nothing here is policy of its own: the numbers are `organization_settings` columns and the
         counts are the durable ledger. The order is the order a reader wants the answer in — is there
         a permission, is there a channel, is there approved text, then the metering — so a refusal
         never reports a cap when the real blocker is that nobody consented.
+
+        `template_required=False` is the thread reply: a free-form answer inside the customer-service
+        window has no template to approve, but it has the same consent, binding, suppression and cap
+        gates. `window_expires_at` is that window, stored as an instant by 003; outside it only an
+        approved template may be sent, so the reply lane refuses rather than letting the platform do it.
         """
         clock = local_now(settings.get("timezone"))
         limits = _limits(settings, deployment)
@@ -798,23 +1056,24 @@ class MessagingStore:
         if binding is None:
             refusals.append(Refusal("binding_missing",
                                     "No connected sending number is recorded for this organisation."))
-        if template is None:
-            refusals.append(Refusal("template_missing",
-                                    "That template is not in the mirror, so its text cannot be shown to the "
-                                    "person being asked to approve it."))
-        elif str(template.get("status")) != "approved":
-            refusals.append(Refusal("template_not_approved",
-                                    f"The mirrored template is '{template.get('status')}', and only an approved "
-                                    "template may be sent.",
-                                    detail={"status": template.get("status"),
-                                            "rejection_reason": template.get("rejection_reason")}))
-        elif given_variables != int(template.get("variable_count") or 0):
-            refusals.append(Refusal("template_variables",
-                                    f"The approved text declares {template.get('variable_count')} variable(s) "
-                                    f"and this request supplies {given_variables}; a mismatch is a hole in the "
-                                    "message, discovered after the tap was granted.",
-                                    detail={"declared": int(template.get("variable_count") or 0),
-                                            "given": given_variables}))
+        if template_required:
+            if template is None:
+                refusals.append(Refusal("template_missing",
+                                        "That template is not in the mirror, so its text cannot be shown to the "
+                                        "person being asked to approve it."))
+            elif str(template.get("status")) != "approved":
+                refusals.append(Refusal("template_not_approved",
+                                        f"The mirrored template is '{template.get('status')}', and only an approved "
+                                        "template may be sent.",
+                                        detail={"status": template.get("status"),
+                                                "rejection_reason": template.get("rejection_reason")}))
+            elif given_variables != int(template.get("variable_count") or 0):
+                refusals.append(Refusal("template_variables",
+                                        f"The approved text declares {template.get('variable_count')} variable(s) "
+                                        f"and this request supplies {given_variables}; a mismatch is a hole in the "
+                                        "message, discovered after the tap was granted.",
+                                        detail={"declared": int(template.get("variable_count") or 0),
+                                                "given": given_variables}))
         if not bool(settings.get("automation_enabled", True)):
             refusals.append(Refusal("automation_disabled",
                                     "Automation is switched off for this organisation.",
@@ -846,6 +1105,15 @@ class MessagingStore:
                                     f"Sending is allowed between {limits['window'][0]} and {limits['window'][1]} "
                                     "local time.", next_allowed_at=_next_window(limits, clock),
                                     detail={"send_window_local": list(limits["window"]),
+                                            "local_time": clock.label}))
+        # The 24-hour service window is the reply lane's other clock: inside it a rep may answer
+        # freely, outside it only an approved template may be sent. Refusing here means the owner is
+        # told before a tap exists, not after the provider rejects the message.
+        if count > 0 and window_expires_at and clock.epoch > int(window_expires_at):
+            refusals.append(Refusal("outside_service_window",
+                                    "The 24-hour customer-service window has closed; send an approved "
+                                    "template instead of a free-form reply.",
+                                    detail={"window_expires_at": int(window_expires_at),
                                             "local_time": clock.label}))
         return {
             "allowed": not refusals,
@@ -888,7 +1156,11 @@ def _limits(settings: Mapping[str, Any], deployment: Mapping[str, Any] | None = 
     end = _minutes(org.get("send_window_end_local"), 1380)
     window = ceil.get("send_window")
     if isinstance(window, (tuple, list)) and len(window) == 2:
-        start, end = max(start, _int(window[0], start)), min(end, _int(window[1], end))
+        # The deployment names its ceiling in hours (KALKI_SEND_WINDOW_START=9 means 09:00,
+        # CONTRACT §8.2) while everything in this function is minutes past midnight. The `<= 24`
+        # check in config.py is the proof of the unit; treating 9 as nine minutes narrowed the
+        # window to 00:09-00:23 and refused every real send as outside it.
+        start, end = max(start, _int(window[0], start // 60) * 60), min(end, _int(window[1], end // 60) * 60)
     return {"daily": max(1, min(daily, 200)), "hourly": hourly, "spacing": spacing,
             "window": (f"{start // 60:02d}:{start % 60:02d}", f"{end // 60:02d}:{end % 60:02d}"),
             "window_minutes": (start, end), "tap_ttl": _int(org.get("tap_ttl_seconds"), 60)}
@@ -1159,4 +1431,6 @@ __all__ = ["MessagingStore", "Refusal", "LocalClock", "local_now", "zone_offset"
            "is_duplicate", "CREDENTIAL_KIND", "CREDENTIAL_PROVIDER", "CAPABILITY", "CAPABILITY_NAMES",
            "IMPLEMENTED_CAPABILITIES", "CHANNEL", "TAP_LANE", "SEND_PATH", "SEND_OPERATION",
            "REPLY_OPERATION", "REPLY_PATH_PREFIX", "STAGE_TTL_S", "FLOW_TTL_S", "REFUSAL_CODES",
-           "CONVERSATION_STATUSES", "TEMPLATE_STATUSES", "EVENT_TYPES", "HEX64", "NAME_RE", "LANG_RE"]
+           "CONVERSATION_STATUSES", "TEMPLATE_STATUSES", "EVENT_TYPES", "HEX64", "NAME_RE", "LANG_RE",
+           "encode_cursor", "decode_cursor", "shape_model", "with_refusal", "outreach_context",
+           "first_refusal", "refusal_error", "OUTBOX_KINDS", "effective_limits"]

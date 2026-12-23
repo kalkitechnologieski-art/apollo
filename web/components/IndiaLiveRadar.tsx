@@ -50,6 +50,9 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
         maxZoom: 12,
         maxBounds: [...INDIA_BOUNDS[0], ...INDIA_BOUNDS[1]] as [number, number, number, number],
         attributionControl: { compact: true },
+        dragRotate: false,
+        pitchWithRotate: false,
+        renderWorldCopies: false,
         reduceMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       });
     } catch {
@@ -58,13 +61,25 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
     }
     mapRef.current = map;
     let dead = false;
+    let loaded = false;
+    const controller = new AbortController();
+    let activePopup: maplibregl.Popup | null = null;
+
+    map.touchZoomRotate.disableRotation();
+
+    const loadTimer = setTimeout(() => {
+      if (!dead && !loaded) setPhase('failed');
+    }, 12_000);
 
     map.on('error', (event) => {
+      if (dead || loaded) return;
       if (String((event as { error?: { message?: string } }).error?.message ?? '').includes('Style could not be loaded')) setPhase('failed');
     });
 
-    void map.once('load', () => {
+    map.once('load', () => {
       if (dead) return;
+      loaded = true;
+      clearTimeout(loadTimer);
       map.addSource('kalki-pins', {
         type: 'geojson',
         data: pinsToGeoJson(pins),
@@ -91,7 +106,7 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
         filter: ['has', 'point_count'],
         layout: {
           'text-field': ['get', 'point_count_abbreviated'],
-          'text-font': ['Noto Sans Bold'],
+          'text-font': ['Noto Sans Regular'],
           'text-size': 12,
         },
         paint: { 'text-color': palette.parchment },
@@ -110,16 +125,21 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
         },
       });
 
-      map.on('click', 'kalki-clusters', async (event) => {
+      map.on('click', 'kalki-clusters', (event) => {
         const features = map.queryRenderedFeatures(event.point, { layers: ['kalki-clusters'] });
         const picked = features[0];
         if (!picked || picked.id === undefined) return;
         const source = map.getSource('kalki-pins');
         if (!(source instanceof maplibregl.GeoJSONSource)) return;
-        const zoom = await source.getClusterExpansionZoom(picked.id as number);
         const center = (picked.geometry as { coordinates?: [number, number] }).coordinates;
         if (!center) return;
-        map.easeTo({ center, zoom, duration: prefersReducedMotion() ? 0 : 520 });
+        void source
+          .getClusterExpansionZoom(picked.id as number)
+          .then((zoom) => {
+            if (dead || !mapRef.current) return;
+            map.easeTo({ center, zoom, duration: prefersReducedMotion() ? 0 : 520 });
+          })
+          .catch(() => undefined);
       });
 
       map.on('click', 'kalki-pins', (event) => {
@@ -127,21 +147,32 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
         if (!feature || feature.geometry.type !== 'Point') return;
         const props = feature.properties as unknown as MapPin;
         selectRef.current?.(props);
-        const reduced = prefersReducedMotion();
-        new maplibregl.Popup({ closeButton: true, maxWidth: '20rem', className: 'kk-popup' })
+        // One popup at a time: repeated clicks must not pile DOM onto the map.
+        activePopup?.remove();
+        activePopup = new maplibregl.Popup({ closeButton: true, maxWidth: '20rem', className: 'kk-popup' })
           .setLngLat(feature.geometry.coordinates as [number, number])
-          .setDOMContent(pinCard(props, reduced))
+          .setDOMContent(pinCard(props))
           .addTo(map);
       });
 
-      map.on('mouseenter', 'kalki-pins', () => (map.getCanvas().style.cursor = 'pointer'));
-      map.on('mouseleave', 'kalki-pins', () => (map.getCanvas().style.cursor = ''));
+      map.on('mouseenter', 'kalki-pins', () => {
+        map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', 'kalki-pins', () => {
+        map.getCanvas().style.cursor = '';
+      });
       setPhase('ready');
-      void applyBorders(map).then(setBorderState);
+      void applyBorders(map, controller.signal).then((next) => {
+        if (!dead) setBorderState(next);
+      });
     });
 
     return () => {
       dead = true;
+      clearTimeout(loadTimer);
+      controller.abort();
+      activePopup?.remove();
+      activePopup = null;
       map.remove();
       mapRef.current = null;
     };
@@ -162,9 +193,14 @@ export function IndiaLiveRadar({ pins, totalLive, windowMinutes, generatedAt, on
   return (
     <div className="space-y-3">
       <div className="kk-panel relative overflow-hidden">
-        <div ref={hostRef} className="h-[clamp(20rem,48vh,34rem)] w-full bg-obsidian-950" role="img" aria-label={mapDescription(pins, totalLive, windowMinutes)} />
+        <div
+          ref={hostRef}
+          className="h-[clamp(20rem,48vh,34rem)] w-full bg-obsidian-950"
+          role="img"
+          aria-label={mapDescription(pins, totalLive, windowMinutes)}
+        />
         {phase === 'mounting' ? (
-          <div className="absolute inset-0 grid place-items-center bg-obsidian-950/70 text-sm text-muted">Loading the basemap…</div>
+          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-obsidian-950/70 text-sm text-muted">Loading the basemap…</div>
         ) : null}
         {phase === 'failed' ? (
           <div className="absolute inset-0 grid place-content-center gap-1 bg-obsidian-950/92 px-6 text-center">
@@ -253,18 +289,18 @@ function mapDescription(pins: MapPin[], totalLive: number, windowMinutes: number
   )} consumers live. Busiest: ${top.map((p) => `${p.district} ${num(p.signals_1h)} signals`).join(', ')}.`;
 }
 
-/** The popup is DOM so its links are tabbable; a plain string would be a dead end. */
-function pinCard(pin: MapPin, reducedMotion: boolean): HTMLElement {
+/** The popup is DOM so its links are tabbable; textContent means lead text can never become markup. */
+function pinCard(pin: MapPin): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'kk-popup-card';
   const title = document.createElement('p');
-  title.className = 'text-sm text-parchment';
+  title.className = 'kk-popup-title';
   title.textContent = `${pin.district}, ${pin.state}`;
   const stats = document.createElement('p');
-  stats.className = 'kk-num text-2xs text-muted';
+  stats.className = 'kk-num kk-popup-meta';
   stats.textContent = `${num(pin.consumers)} consumers · ${num(pin.signals_1h)} signals this hour · ${pin.top_platform}`;
   const link = document.createElement('a');
-  link.className = reducedMotion ? 'text-2xs text-gold-300' : 'text-2xs text-gold-300';
+  link.className = 'kk-popup-link';
   link.href = `/leads?q=&pin_code=${encodeURIComponent(pin.pin_code)}`;
   link.textContent = `Open ${num(pin.consumers)} leads in ${pin.pin_code}`;
   wrap.append(title, stats, link);
@@ -289,19 +325,32 @@ function pinsToGeoJson(pins: MapPin[]): GeoJSON.FeatureCollection {
  * which is the line this product uses everywhere. Failure is expected sometimes (it is one static
  * file on a third-party host), so the map keeps working without it.
  */
-async function applyBorders(map: maplibregl.Map): Promise<'applied' | 'unavailable'> {
+async function applyBorders(map: maplibregl.Map, signal: AbortSignal): Promise<'applied' | 'unavailable'> {
   try {
-    const response = await fetch(BORDER_URL, { mode: 'cors' });
+    const response = await fetch(BORDER_URL, { mode: 'cors', signal });
     if (!response.ok) return 'unavailable';
     const geojson = (await response.json()) as GeoJSON.FeatureCollection;
+    if (signal.aborted || map.getSource('bharatmap')) return 'unavailable';
     map.addSource('bharatmap', { type: 'geojson', data: geojson });
-    map.addLayer({
-      id: 'bharatmap-boundary',
-      type: 'line',
-      source: 'bharatmap',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': palette.gold500, 'line-width': 1.3, 'line-opacity': 0.85, 'line-offset': 0.4 },
-    });
+    const layers = [
+      { id: 'bharatmap-glow-outer', color: palette.gold500, width: 9, opacity: 0.1, blur: 6 },
+      { id: 'bharatmap-glow-inner', color: palette.gold400, width: 4, opacity: 0.26, blur: 2 },
+      { id: 'bharatmap-boundary', color: palette.gold300, width: 1.3, opacity: 0.95, blur: 0 },
+    ];
+    for (const layer of layers) {
+      map.addLayer({
+        id: layer.id,
+        type: 'line',
+        source: 'bharatmap',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': layer.color,
+          'line-width': layer.width,
+          'line-opacity': layer.opacity,
+          'line-blur': layer.blur,
+        },
+      });
+    }
     map.addLayer({
       id: 'bharatmap-lod',
       type: 'line',

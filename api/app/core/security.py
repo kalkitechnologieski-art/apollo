@@ -183,7 +183,8 @@ def _legacy_scrypt(password: str, stored: str) -> PasswordCheck:
     parts = stored.split("$")
     if len(parts) != 3 or not re.fullmatch(r"[0-9a-f]{32}", parts[1]) or not re.fullmatch(r"[0-9a-f]{128}", parts[2]):
         return PasswordCheck(False, False, "malformed")
-    derived = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(parts[1]), dklen=64, n=2**15, r=8, p=1)
+    derived = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(parts[1]), dklen=64, n=2**15, r=8, p=1,
+                               maxmem=128 * 1024 * 1024)
     return PasswordCheck(const_eq(derived.hex(), parts[2]), True, "")
 
 

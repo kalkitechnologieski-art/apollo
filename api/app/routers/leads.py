@@ -19,7 +19,7 @@ from app.deps import (PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, accepted, enfo
 from app.schemas.leads import (BulkItem, BulkStageOut, BulkStageRequest, EntityRole, LeadOut, LeadPatch,
                                LeadSearchOut, MarkCompetitorRequest, SuppressRequest, VerifyOut, VerifyRequest)
 from app.services import taps as tap_flow
-from app.services.arq_submit import JOB_VERIFY_CONTACT, submit_and_record
+from app.services.arq_submit import JOB_VERIFY_LEADS, submit_and_record
 from app.services.ports import TenantRepo
 
 router = APIRouter(prefix="/leads", tags=["leads"])
@@ -88,8 +88,8 @@ async def verify(request: Request, body: VerifyRequest,
     await tap_flow.require_tap(request, svc, repo, actor=principal.user_id, action="leads.verify",
                               path="/api/v1/leads/verify", body=payload, lane="manual",
                               note=f"verify {len(body.ids)} contacts")
-    job_id = await submit_and_record(svc, JOB_VERIFY_CONTACT, org8=repo.org8, kind=JOB_VERIFY_CONTACT,
-                                     args={"ids": body.ids, "channels": body.channels, "org_id": repo.org_id},
+    job_id = await submit_and_record(svc, JOB_VERIFY_LEADS, org8=repo.org8, kind=JOB_VERIFY_LEADS,
+                                     args={"entity_ids": body.ids},
                                      meta={"count": len(body.ids)})
     answer = accepted(job_id)
     return VerifyOut(job_id=answer.job_id, status_url=answer.status_url, requested=len(body.ids))

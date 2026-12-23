@@ -60,9 +60,16 @@ export function LeadDrawer({ leadId, onClose }: { leadId: string | null; onClose
         ) : query.isError || !lead ? (
           <EmptyState
             title="This lead could not be opened"
-            nextStep="It may have been suppressed by a dedupe pass, or it belongs to another workspace. Reload the grid and try again — if it keeps failing, the request id in the toast is what we need to trace it."
+            nextStep="It may have been suppressed by a dedupe pass, or it belongs to another workspace. Retry the read, or close and reload the grid — if it keeps failing, the request id in the toast is what we need to trace it."
             action={
-              <ActionButton action="leads.search" onDone={onClose} />
+              <>
+                <Button onClick={() => void query.refetch()} pending={query.isFetching}>
+                  Try again
+                </Button>
+                <Button variant="ghost" onClick={onClose}>
+                  Close
+                </Button>
+              </>
             }
           />
         ) : (

@@ -204,6 +204,10 @@ class MapSignalOut(Strict):
     rating_stars: float | None = None
     job_title: str | None = None
     salary_band: str | None = None
+    contact_tier: Literal["DUAL_GOLD", "SINGLE_READY", "HANDLE_ONLY"] = "HANDLE_ONLY"
+    email_ready: bool = False
+    wa_ready: bool = False
+    contact_badge: str | None = None
 
 
 class MapSignalsOut(Strict):

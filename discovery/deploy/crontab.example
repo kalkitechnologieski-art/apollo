@@ -1,0 +1,3 @@
+# Minimal, low-impact 24/7 schedule: every 6 hours, <= 40 requests per run.
+# Install with: crontab -e   (paste the line below)
+15 0,6,12,18 * * * cd /opt/kalki/discovery && /usr/bin/python3 run.py --niche all --source all --max-queries 20 --budget 40 >> out/cron.log 2>&1

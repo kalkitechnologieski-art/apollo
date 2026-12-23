@@ -116,6 +116,9 @@
     font-feature-settings: 'cv02', 'cv03', 'ss01';
     -webkit-font-smoothing: antialiased;
     min-height: 100dvh;
+    /* clip (not hidden) keeps position: sticky working while guaranteeing the
+       360px viewport can never scroll sideways because of one wide child. */
+    overflow-x: clip;
   }
 
   /* Focus is contractual: every interactive element gets the same gold ring, and
@@ -154,6 +157,15 @@
   h3 {
     font-weight: 550;
     letter-spacing: -0.012em;
+  }
+
+  /* No 300 ms double-tap delay on controls, and no accidental text selection while tapping. */
+  button,
+  a,
+  [role='button'],
+  [role='tab'],
+  [role='option'] {
+    touch-action: manipulation;
   }
 }
 
@@ -234,16 +246,33 @@
   70% { transform: scale(2.8); opacity: 0; }
   100% { transform: scale(2.8); opacity: 0; }
 }
+@keyframes kalki-dot-drop {
+  from { transform: scale(0.2); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes kk-sheet-up {
+  from { transform: translateY(12px); opacity: 0.6; }
+  to { transform: translateY(0); opacity: 1; }
+}
 .kk-live-dot {
   position: relative;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
   border-radius: 9999px;
   background: #C9A227;
   color: #C9A227;
   border: 2px solid #0B132B;
   cursor: pointer;
   box-shadow: 0 0 10px rgba(201, 162, 39, 0.6);
+  touch-action: manipulation;
+}
+/* 44px invisible hit area: the visual dot stays small, the finger target does not. */
+.kk-live-dot::before {
+  content: '';
+  position: absolute;
+  inset: -14px;
+  border-radius: inherit;
 }
 .kk-live-dot::after {
   content: '';
@@ -254,8 +283,283 @@
   animation: kalki-dot-ping 1.8s ease-out infinite;
   pointer-events: none;
 }
+.kk-live-dot--enter { animation: kalki-dot-drop 420ms var(--ease-kalki); }
+.kk-live-dot--approx { border-style: dashed; border-color: #D8A02B; }
 .kk-live-review { background: #EF4444; color: #EF4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.65); }
 .kk-live-hiring { background: #1B7A78; color: #1B7A78; border-radius: 4px; box-shadow: 0 0 10px rgba(27, 122, 120, 0.65); }
+.kk-live-hiring::after { border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) {
-  .kk-live-dot::after { animation: none; }
+  .kk-live-dot::after,
+  .kk-live-dot--enter { animation: none; }
+}
+
+/* Map floating controls: 44px touch targets over the canvas. */
+.kk-map-control {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-obsidian-600);
+  background: rgb(6 12 28 / 0.86);
+  color: var(--color-parchment-dim);
+  backdrop-filter: blur(8px);
+  transition: border-color 160ms var(--ease-kalki), color 160ms var(--ease-kalki);
+}
+.kk-map-control:hover { border-color: var(--color-gold-600); color: var(--color-gold-300); }
+.kk-map-control:focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 2px; }
+
+/* Popup card painted by MapLibre (content itself is escaped in lib/map-signals.ts). */
+.kk-popup .maplibregl-popup-content {
+  background: var(--color-obsidian-900);
+  color: var(--color-parchment);
+  border: 1px solid var(--color-obsidian-600);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  padding: 0;
+}
+.kk-popup .maplibregl-popup-close-button { color: var(--color-muted); font-size: 18px; padding: 4px 8px; }
+.kk-popup .maplibregl-popup-tip { border-color: transparent; }
+.kk-popup .maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.kk-popup .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.kk-popup .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip { border-top-color: var(--color-obsidian-900); }
+.kk-popup .maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.kk-popup .maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.kk-popup .maplibregl-popup-anchor-top-right .maplibregl-popup-tip { border-bottom-color: var(--color-obsidian-900); }
+.kk-popup .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--color-obsidian-900); }
+.kk-popup .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--color-obsidian-900); }
+.kk-popup-card { display: flex; flex-direction: column; gap: 3px; padding: 12px; }
+.kk-popup-kicker { font-size: var(--text-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--color-gold-300); }
+.kk-popup-title { font-size: var(--text-base); color: var(--color-parchment); }
+.kk-popup-meta { font-size: var(--text-2xs); color: var(--color-muted); }
+.kk-popup-approx { font-size: var(--text-2xs); color: var(--color-verdict-warn); }
+.kk-popup-text { margin-top: 4px; font-size: var(--text-xs); color: var(--color-parchment-dim); }
+.kk-popup-summary { font-size: var(--text-2xs); color: var(--color-gold-300); }
+.kk-popup-actions { display: flex; gap: 10px; margin-top: 6px; }
+.kk-popup-link { font-size: var(--text-2xs); color: var(--color-gold-300); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Bottom sheet on small screens. */
+.kk-sheet { animation: kk-sheet-up 220ms var(--ease-kalki); }
+@media (prefers-reduced-motion: reduce) {
+  .kk-sheet { animation: none; }
+}
+
+/* ============================================================================
+   UX MOTION & INTERACTION LAYER (ux-*)
+   Every animation below moves only transform / opacity / clip-path. Backdrop
+   blur is allowed on floating layers (dialogs, drawers, palette, nav, toasts)
+   and never on a scrolling surface. prefers-reduced-motion collapses the lot.
+   ============================================================================ */
+
+@keyframes ux-view-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ux-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes ux-modal-in {
+  from { opacity: 0; transform: translate(-50%, -48%) scale(0.985); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes ux-drawer-in {
+  from { opacity: 0; transform: translateX(20px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ux-slide-left-in {
+  from { opacity: 0; transform: translateX(-16px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ux-toast-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ux-pop-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+/* The palette is positioned with translateX(-50%), so its enter animation must end on the
+   exact same transform or the panel would jump when the animation releases. */
+@keyframes ux-palette-in {
+  from { opacity: 0; transform: translate(-50%, -6px) scale(0.99); }
+  to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes ux-num-tick {
+  from { opacity: 0; transform: translateY(38%); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes ux-check-draw {
+  from { stroke-dashoffset: 24; }
+  to   { stroke-dashoffset: 0; }
+}
+
+/* Route enter: one soft fade-up per navigation, no layout work. */
+.ux-view-enter { animation: ux-view-enter 240ms var(--ease-kalki) backwards; }
+
+/* Page-level stagger: direct children arrive in sequence, capped at six. */
+.ux-stagger > * { animation: ux-view-enter 280ms var(--ease-kalki) backwards; }
+.ux-stagger > *:nth-child(2) { animation-delay: 40ms; }
+.ux-stagger > *:nth-child(3) { animation-delay: 80ms; }
+.ux-stagger > *:nth-child(4) { animation-delay: 120ms; }
+.ux-stagger > *:nth-child(5) { animation-delay: 160ms; }
+.ux-stagger > *:nth-child(6) { animation-delay: 200ms; }
+
+/* Press dip: the same 0.97 scale everywhere a control is tapped. */
+.ux-press { transition: transform 120ms var(--ease-kalki); }
+.ux-press:active { transform: scale(0.97); }
+
+/* Card hover elevation: only on devices that actually hover. */
+@media (hover: hover) and (pointer: fine) {
+  .ux-lift {
+    transition: transform 180ms var(--ease-kalki), box-shadow 180ms var(--ease-kalki), border-color 180ms var(--ease-kalki);
+  }
+  .ux-lift:hover {
+    transform: translateY(-2px);
+    border-color: var(--color-obsidian-600);
+    box-shadow: 0 20px 44px -26px rgb(0 0 0 / 0.95), 0 0 0 1px rgb(201 162 39 / 0.14);
+  }
+  .ux-lift:active { transform: translateY(0) scale(0.995); }
+}
+
+/* Floating-layer choreography. */
+.ux-overlay { animation: ux-fade-in 160ms var(--ease-kalki) backwards; }
+.ux-modal { animation: ux-modal-in 200ms var(--ease-kalki) backwards; }
+.ux-drawer { animation: ux-drawer-in 240ms var(--ease-kalki) backwards; }
+.ux-nav-drawer { animation: ux-slide-left-in 220ms var(--ease-kalki) backwards; }
+.ux-toast { animation: ux-toast-in 220ms var(--ease-kalki) backwards; }
+.ux-palette { animation: ux-palette-in 180ms var(--ease-kalki) backwards; }
+/* Popover content carries a popper transform inline: animate opacity only, never transform. */
+.ux-pop[data-state='open'] { animation: ux-pop-in 150ms var(--ease-kalki); }
+
+/* Toast host: top on phones (clear of the bottom nav and the thumb), bottom-right on desktop. */
+.ux-toast-host {
+  top: calc(0.75rem + env(safe-area-inset-top, 0px));
+  bottom: auto;
+}
+@media (min-width: 1024px) {
+  .ux-toast-host { top: auto; bottom: 1rem; }
+}
+
+/* Number ticker: tabular numerals so a live counter never reflows its neighbours. */
+.ux-num { font-variant-numeric: tabular-nums; }
+.ux-num-tick { display: inline-block; animation: ux-num-tick 260ms var(--ease-kalki) backwards; }
+
+/* Button morph: press -> spinner (Button) -> drawn checkmark. */
+.ux-check path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: ux-check-draw 340ms var(--ease-kalki) 40ms forwards;
+}
+
+/* Spring tab indicator: the pill's width is one tab and it slides by itself. */
+.ux-tabs-list {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0;
+  border: 1px solid var(--color-obsidian-700);
+  border-radius: var(--radius-md);
+  background: var(--color-obsidian-950);
+  padding: 3px;
+}
+.ux-tabs-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / var(--ux-tabs-count, 3));
+  transform: translateX(calc(var(--ux-tabs-index, 0) * 100%));
+  border-radius: var(--radius-sm);
+  background: var(--color-obsidian-800);
+  box-shadow: inset 0 0 0 1px rgb(201 162 39 / 0.28);
+  transition: transform 320ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  pointer-events: none;
+}
+.ux-tabs-trigger {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  padding: 5px 12px;
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-muted);
+  transition: color 160ms var(--ease-kalki);
+}
+.ux-tabs-trigger:hover { color: var(--color-parchment-dim); }
+.ux-tabs-trigger[data-state='active'] { color: var(--color-gold-300); }
+
+/* Mobile ergonomics: bottom nav + safe areas. */
+.ux-bottom-nav {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 30;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  border-top: 1px solid var(--color-obsidian-700);
+  background: rgb(6 12 28 / 0.92);
+  backdrop-filter: blur(12px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.ux-bottom-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 56px;
+  padding: 6px 4px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--color-muted);
+  transition: color 160ms var(--ease-kalki);
+}
+.ux-bottom-link[aria-current='page'] { color: var(--color-gold-300); }
+.ux-bottom-link[aria-current='page'] svg { filter: drop-shadow(0 0 6px rgb(201 162 39 / 0.45)); }
+.ux-safe-top { padding-top: env(safe-area-inset-top, 0px); }
+.ux-safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px)); }
+
+/* Coarse pointers: every control grows to a 44px target, dense grids excepted,
+   and inputs get 16px text so iOS never zooms the page on focus. */
+@media (pointer: coarse) {
+  .ux-btn { min-height: 2.75rem; }
+  .ux-dense .ux-btn { min-height: 1.75rem; }
+  .ux-tap { min-height: 2.75rem; min-width: 2.75rem; }
+  .ux-tabs-trigger { min-height: 2.75rem; }
+  /* 16px text is the threshold that stops iOS from zooming the page on focus. */
+  input,
+  select,
+  textarea { font-size: 1rem; }
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea { min-height: 2.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ux-view-enter,
+  .ux-stagger > *,
+  .ux-overlay,
+  .ux-modal,
+  .ux-drawer,
+  .ux-nav-drawer,
+  .ux-toast,
+  .ux-palette,
+  .ux-pop,
+  .ux-num-tick,
+  .ux-check path { animation: none !important; }
+  .ux-press,
+  .ux-lift,
+  .ux-tabs-indicator { transition: none !important; }
+  .ux-press:active,
+  .ux-lift:hover { transform: none; }
 }

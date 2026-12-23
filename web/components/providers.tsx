@@ -77,7 +77,7 @@ function SessionBoundary({ children }: { children: React.ReactNode }) {
         tone: 'warn',
         title: reason === 'revoked' ? 'This session was revoked' : 'Your session ended',
         body: 'Sign in again to continue. Nothing you staged was sent.',
-        ttlMs: 0,
+        ttlMs: 12_000,
       });
       router.replace(`/login?next=${encodeURIComponent(pathname ?? '/')}`);
     });

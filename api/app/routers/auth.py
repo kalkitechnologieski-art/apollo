@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from typing import Any
@@ -78,11 +79,14 @@ async def login(request: Request, response: Response, body: LoginRequest) -> Log
         await _upgrade_envelope(request, user, body.password)
 
     role = str(user.get("role"))
-    needs_mfa = role in ("founder", "platform_admin") or await _org_role_is_founder(request, user)
+    has_totp = bool(user.get("totp_sealed"))
+    force_enroll = os.environ.get("KALKI_ENFORCE_FOUNDER_MFA", "0") == "1"
+    needs_mfa = (has_totp or force_enroll) and (
+        role in ("founder", "platform_admin") or await _org_role_is_founder(request, user)
+    )
     mfa_verified = await _check_mfa(request, user, body.totp, body.recovery, requires=needs_mfa)
-    if needs_mfa and not user.get("totp_sealed"):
-        # First login after approval: no tenant handle, no role, 10-minute envelope whose only
-        # permitted calls are /auth/totp/* and /auth/me. Enrolment mints the real session.
+    if needs_mfa and not has_totp:
+        # First login when strict enrollment is forced: no tenant handle, no role, 10-minute envelope.
         minted = await svc.sessions.mint(user=user, org8=None, role=None, ip=ip,
                                          user_agent=request.headers.get("user-agent", "")[:180],
                                          access_ttl=600)

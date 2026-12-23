@@ -13,9 +13,10 @@ Two rules shape every model here:
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import re
+from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator, model_validator
 
 from app.schemas.common import ApiModel
 
@@ -29,6 +30,12 @@ STATE_RE = r"^[0-9a-f]{64}$"
 REF_NAME = r"^[a-z0-9_]{1,120}$"
 REF_LANG = r"^[a-z]{2}(_[A-Z]{2})?$"
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+#: E.164 as a caller may type it: optional '+', no leading zero, 8-15 digits total. The router
+#: normalises through `wa_verifier.normalize_e164` before anything is stored; this is only shape.
+PHONE_PATTERN = r"^\+?[1-9][0-9]{7,14}$"
+#: One template substitution. Bounded because the tap digest is over these bytes and the rendered
+#: body is capped at 700: a 1 MB variable is a body nobody can review.
+VariableText = Annotated[str, Field(min_length=1, max_length=300)]
 
 
 class RefusalOut(ApiModel):
@@ -156,6 +163,72 @@ class ConnectRevokeOut(ApiModel):
     note: str = Field(default="", max_length=300)
 
 
+class BindingStateOut(ApiModel):
+    """The console's one read for the messaging lane: masked account, credential metadata, caps.
+
+    `BindingOut` deliberately has no `phone_e164` field and `CredentialPublic` has no ciphertext
+    field, so the token can not be in this response even by accident.
+    """
+
+    binding: BindingOut | None = None
+    credential: CredentialPublic | None = None
+    caps: dict[str, Any] = Field(default_factory=dict)
+    templates: dict[str, int] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=300)
+
+
+class BindingWriteIn(ApiModel):
+    """Create/update the org's sending account.
+
+    The secret, when one is supplied, is a `SecretStr` so a repr or an access log of the model shows
+    `**********`, and the handler seals it with `CredentialVault` before any row is written. The
+    response never repeats it.
+    """
+
+    account_ref: str = Field(min_length=1, max_length=120)
+    phone_number_ref: str = Field(default="", max_length=120)
+    display_name: str = Field(default="", max_length=200)
+    binding_kind: Literal["cloud_api", "embedded_signup", "bsp_hosted", "onprem_gateway"] = "cloud_api"
+    phone: str | None = Field(default=None, pattern=PHONE_PATTERN, max_length=20)
+    limit_tier: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,24}$")
+    label: str = Field(default="", max_length=120)
+    credential: SecretStr | None = None
+    webhook_state: Literal["unverified", "verified", "failing"] | None = None
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _phone_normalise(cls, value: str | None) -> str | None:
+        """A console user pastes what the provider shows: `+91 98765 43210`. Strip the display
+        punctuation, then let the E.164 pattern be strict about what remains."""
+        if value is None:
+            return None
+        return re.sub(r"[\s()\-.]", "", str(value))
+
+    @field_validator("account_ref", "phone_number_ref", "display_name", "label")
+    @classmethod
+    def _printable(cls, value: str) -> str:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("field must not contain control characters")
+        return value
+
+    @field_validator("credential")
+    @classmethod
+    def _credential_shape(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value()
+        if not 8 <= len(raw) <= 3000 or any(ord(ch) < 32 for ch in raw):
+            raise ValueError("credential must be 8-3000 printable characters")
+        return value
+
+
+class BindingDeleteOut(ApiModel):
+    disconnected: bool = False
+    binding_id: str = Field(default="", max_length=64)
+    credential_id: str = Field(default="", max_length=64)
+    note: str = Field(default="", max_length=300)
+
+
 class BindingClaimIn(ApiModel):
     """The refs the owner can actually see in the provider's console. No phone number field exists on
     purpose: a number this lane cannot verify would become a `connected` row the DDL forbids."""
@@ -191,8 +264,19 @@ class OutreachPreviewIn(ApiModel):
     entity_id: str = Field(pattern=ID_PATTERN, max_length=64)
     template_name: str = Field(pattern=REF_NAME, max_length=120)
     language: str = Field(pattern=REF_LANG, default="en", max_length=16)
-    variables: list[str] = Field(default_factory=list, max_length=8)
+    #: Positional substitutions for {{1}}, {{2}}, ... The count must equal the mirror's
+    #: `variable_count`; the policy gate refuses a mismatch rather than sending a message with a hole.
+    variables: list[VariableText] = Field(default_factory=list, max_length=8)
     campaign_id: str | None = Field(default=None, pattern=ID_PATTERN, max_length=64)
+
+    @field_validator("variables")
+    @classmethod
+    def _variables_printable(cls, values: list[str]) -> list[str]:
+        """A control character in a substitution is a second line the owner never approved."""
+        for value in values:
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                raise ValueError("template variables must not contain control characters")
+        return values
 
 
 class OutreachSendIn(OutreachPreviewIn):
@@ -236,6 +320,9 @@ class OutreachPreviewOut(ApiModel):
     target: dict[str, Any] = Field(default_factory=dict)
     template: TemplateOut | None = None
     render: str = Field(default="", max_length=700)
+    #: sha256 of `render` exactly as returned. The owner can re-hash what they were shown, and the
+    #: value is stable across calls because nothing in it depends on row order or the clock.
+    render_sha256: str = Field(default="", max_length=64)
     consent: ConsentOut | None = None
     binding: BindingOut | None = None
     grant: GrantOut
@@ -249,7 +336,7 @@ class OutreachStagedOut(ApiModel):
     any delivery, because nothing has been sent and this process never will."""
 
     tap_id: str = Field(pattern=ID_PATTERN, max_length=64)
-    state: Literal["staged"] = "staged"
+    state: Literal["staged", "dispatched"] = "staged"
     status_url: str = Field(default="", max_length=200)
     body_sha256: str = Field(default="", max_length=64)
     action: str = Field(default="", max_length=64)
@@ -258,6 +345,9 @@ class OutreachStagedOut(ApiModel):
     reused: bool = False
     sends: bool = False
     next: str = Field(default="", max_length=300)
+    #: Set only on the `dispatched` branch: the tap was approved and consumed, and a worker job is
+    #: the only thing that may act on it. Empty on the staged answer, which is the normal one.
+    job_id: str = Field(default="", max_length=64)
     policy: PolicyOut
 
 
@@ -308,6 +398,21 @@ class EventOut(ApiModel):
     received_at: int = 0
 
 
+class MessagePageOut(ApiModel):
+    """A cursor page of the thread's event feed (`message_events`), oldest first.
+
+    Events, not `message_log`: the receipt stream is what the thread renders live, it carries the
+    inbound replies (`event_type='received'`) and the delivery states, and its `(occurred_at, id)` is
+    the stable order a client can resume from. Message bodies are not stored in this schema, so the
+    page never pretends to carry one.
+    """
+
+    items: list["EventOut"] = Field(default_factory=list)
+    limit: int = 50
+    next_cursor: str | None = Field(default=None, max_length=200)
+    has_more: bool = False
+
+
 class ConversationOut(ApiModel):
     id: str = Field(default="", max_length=64)
     entity_id: str = Field(default="", max_length=64)
@@ -325,12 +430,17 @@ class ConversationOut(ApiModel):
 
 
 class InboxOut(ApiModel):
+    """One cursor page of threads. `offset` stays for clients that never learned the cursor; the
+    cursor is `(last_activity_at, id)` descending and `next_cursor` is absent on the last page."""
+
     items: list[ConversationOut] = Field(default_factory=list)
     total: int = 0
     limit: int = 50
     offset: int = 0
     unread_total: int = 0
     status_source: str = Field(default="conversations", max_length=40)
+    next_cursor: str | None = Field(default=None, max_length=200)
+    has_more: bool = False
 
 
 class ConversationDetailOut(ApiModel):
@@ -340,9 +450,23 @@ class ConversationDetailOut(ApiModel):
 
 
 class ConversationPatchIn(ApiModel):
-    """Conversation status, and nothing else. The DDL's own five values are the whole vocabulary."""
+    """The inbox's whole write vocabulary: state, staffing and the read receipt.
 
-    status: ConversationStatus
+    Every field is optional, but at least one must be present, and the inherited
+    ``extra="forbid"`` is the allowlist: a body naming ``unread_count``, ``entity_id`` or ``org_id``
+    is refused before any statement runs. ``assigned_to=null`` is meaningful (unassign) and is
+    distinguished from an absent field by ``model_fields_set``.
+    """
+
+    status: ConversationStatus | None = None
+    assigned_to: str | None = Field(default=None, pattern=ID_PATTERN, max_length=64)
+    read: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one(self) -> "ConversationPatchIn":
+        if not self.model_fields_set:
+            raise ValueError("name at least one of status, assigned_to, read")
+        return self
 
 
 class ConversationReplyIn(ApiModel):

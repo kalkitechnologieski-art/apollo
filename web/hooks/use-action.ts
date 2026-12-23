@@ -4,7 +4,7 @@ import { ApiError } from '../lib/api';
 import { matrixById, type ButtonSpec } from '../lib/actions';
 import { invokeAction } from '../lib/invoke';
 import { can, deniedBecause } from '../lib/permissions';
-import { pushToast, updateToast } from '../lib/toast';
+import { dismissToast, pushToast, updateToast } from '../lib/toast';
 import { useSession } from './use-permission';
 import type { Role } from '../types/api';
 
@@ -89,6 +89,10 @@ export function useControlRunner() {
             ref: jobRef(result),
             ttlMs: 4500,
           });
+        }
+        // A decided approval must not leave its "Approval waiting" toast behind forever.
+        if ((id === 'taps.approve' || id === 'taps.reject') && args.params?.id) {
+          dismissToast(`tap-${args.params.id}`);
         }
         return result;
       } catch (error) {

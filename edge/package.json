@@ -1,0 +1,24 @@
+{
+  "name": "kalki-edge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare edge layer for kalki: static assets, shortlinks, capture intake, map snapshot cache.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "snapshot:dry": "node scripts/map-snapshot-push.mjs",
+    "snapshot:push": "node scripts/map-snapshot-push.mjs --write",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "d1:init": "wrangler d1 execute EDGE_DB --remote --file=./d1/schema.sql"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}
+

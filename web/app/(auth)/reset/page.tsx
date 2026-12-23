@@ -5,8 +5,8 @@ import { Suspense, useState } from 'react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { ApiError, api } from '../../../lib/api';
 import { RESET_ACK } from '../../../lib/auth-state';
+import { useAction } from '../../../hooks/use-action';
 import { ActionButton } from '../../../components/action-button';
 import { Button } from '../../../components/ui/button';
 import { Field, TextInput } from '../../../components/ui/field';
@@ -38,8 +38,9 @@ function ResetFlow() {
   const token = params.get('token');
   const [sent, setSent] = useState(false);
   const [email, setEmail] = useState('');
-  const [error, setError] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
+  const sendReset = useAction('auth.sendReset');
+  const savePassword = useAction('auth.savePassword');
   const requestForm = useForm<z.input<typeof requestSchema>>({
     resolver: zodResolver(requestSchema),
     defaultValues: { email: '' },
@@ -67,13 +68,11 @@ function ResetFlow() {
           <form
             className="space-y-4"
             onSubmit={passwordForm.handleSubmit(async (values) => {
-              setError(null);
-              try {
-                await api.auth.passwordReset({ token, new_password: values.password });
-                setChanged(true);
-              } catch (err) {
-                setError(err instanceof ApiError ? err.plain : 'That reset link was not accepted.');
-              }
+              const result = await savePassword.run({
+                body: { token, new_password: values.password },
+                invalidate: [['auth', 'me']],
+              });
+              if (result !== null) setChanged(true);
             })}
             noValidate
           >
@@ -88,20 +87,15 @@ function ResetFlow() {
               )}
             </Field>
 
-            {error ? (
-              <p role="alert" className="text-sm text-verdict-no">
-                {error}
-              </p>
-            ) : null}
-
-            <ActionButton
-              action="auth.savePassword"
+            <Button
+              type="submit"
               variant="primary"
               size="md"
               className="w-full"
-              body={{ token }}
-              invalidate={[['auth', 'me']]}
-            />
+              pending={passwordForm.formState.isSubmitting || savePassword.isPending}
+            >
+              Set new password
+            </Button>
           </form>
         )}
       </div>
@@ -121,14 +115,13 @@ function ResetFlow() {
       <form
         className="space-y-4"
         onSubmit={requestForm.handleSubmit(async (values) => {
-          setError(null);
-          try {
-            await api.auth.passwordReset({ email: values.email });
-            setSent(true);
-          } catch (err) {
-            setError(err instanceof ApiError ? err.plain : 'The request did not reach the gateway.');
-          } finally {
+          const result = await sendReset.run({
+            body: { email: values.email },
+            success: 'If that address has an account, a reset link is on its way.',
+          });
+          if (result !== null) {
             setEmail(values.email);
+            setSent(true);
           }
         })}
         noValidate
@@ -146,33 +139,40 @@ function ResetFlow() {
           )}
         </Field>
 
-        {error ? (
-          <p role="alert" className="text-sm text-verdict-no">
-            {error}
-          </p>
-        ) : null}
-
         {sent ? (
           <div className="space-y-3">
             <p role="status" className="text-sm text-parchment-dim">
               {RESET_ACK}
             </p>
-            <ActionButton
-              action="auth.sendReset"
-              variant="outline"
-              body={{ email }}
-              success="If that address has an account, a reset link is on its way."
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <ActionButton
+                action="auth.sendReset"
+                variant="outline"
+                body={{ email }}
+                success="If that address has an account, a reset link is on its way."
+              />
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setSent(false);
+                  requestForm.reset();
+                }}
+              >
+                Use a different address
+              </Button>
+            </div>
           </div>
         ) : (
-          <ActionButton
-            action="auth.sendReset"
+          <Button
+            type="submit"
             variant="primary"
             size="md"
             className="w-full"
-            body={{ email: email || undefined }}
-            onDone={() => setSent(true)}
-          />
+            pending={requestForm.formState.isSubmitting || sendReset.isPending}
+          >
+            Send reset link
+          </Button>
         )}
       </form>
 

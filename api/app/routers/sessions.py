@@ -4,6 +4,8 @@
 browser pool, which is capped memory the gateway must never spend inline. noVNC is the one route
 where a person watches a live browser: it requires a stated reason and is audited on both sides
 (request and queue accept), and the stream event it emits is how the console shows the countdown.
+No worker function implements either hand-off yet, so both refuse with 501 `job_not_implemented`
+rather than accept work nothing will run.
 """
 
 from __future__ import annotations
@@ -18,7 +20,8 @@ from app.deps import (PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, accepted, iden
                       tenant_repo)
 from app.schemas.common import JobAccepted
 from app.schemas.ops import NoVncStartRequest, SessionRowOut, SessionVerifyRequest
-from app.services.arq_submit import (JOB_NOVNC_START, JOB_SESSION_PAUSE, JOB_SESSION_VERIFY, submit_and_record)
+from app.services.arq_submit import (JOB_NOVNC_START, JOB_SESSION_PAUSE, JOB_SESSION_VERIFY,
+                                     require_supported, submit_and_record)
 from app.services.ports import TenantRepo
 from app.services.redis_store import channel
 
@@ -79,6 +82,9 @@ async def pause_session(request: Request, session_id: str,
                         repo: TenantRepo = Depends(tenant_repo)) -> JobAccepted:
     """The row flips here (state is gateway-owned) and the worker tears the container down."""
     svc = request.app.state.svc
+    # No worker function implements this yet: refuse before the row flips, or the console
+    # shows a paused session that nothing is actually tearing down.
+    require_supported(JOB_SESSION_PAUSE)
     updated = await repo.set_browser_session_state(session_id, "paused")
     if updated is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Browser session not found.")

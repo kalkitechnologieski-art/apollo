@@ -5,6 +5,7 @@ import { Suspense, useState } from 'react';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { Eye, EyeOff } from 'lucide-react';
 import { ApiError, api, seedCsrfToken, setActiveOrg } from '../../../lib/api';
 import {
   INITIAL_AUTH_STATE,
@@ -42,6 +43,7 @@ function LoginFlow() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [challengeToken, setChallengeToken] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const passwordForm = useForm<z.input<typeof passwordSchema>>({
     resolver: zodResolver(passwordSchema),
@@ -191,13 +193,25 @@ function LoginFlow() {
           </Field>
           <Field label="Password" required error={passwordForm.formState.errors.password?.message}>
             {(id) => (
-              <TextInput
-                id={id}
-                type="password"
-                autoComplete="current-password"
-                invalid={Boolean(passwordForm.formState.errors.password)}
-                {...passwordForm.register('password')}
-              />
+              <div className="relative">
+                <TextInput
+                  id={id}
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  className="pr-10"
+                  invalid={Boolean(passwordForm.formState.errors.password)}
+                  {...passwordForm.register('password')}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="ux-tap absolute inset-y-0 right-0 grid w-10 place-items-center rounded-r-[var(--radius-md)] text-muted hover:text-parchment"
+                >
+                  {showPassword ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
+                </button>
+              </div>
             )}
           </Field>
 

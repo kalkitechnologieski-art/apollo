@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { clsx } from 'clsx';
 import { matrixById } from '../lib/actions';
 import { useAction } from '../hooks/use-action';
@@ -26,6 +27,8 @@ export interface ActionButtonProps {
   onDone?: (result: unknown) => void;
   /** Overrides the matrix success copy, e.g. a result-specific sentence. */
   success?: string;
+  /** Keeps the accessible name but collapses the visible label to the icon under 640px. */
+  iconOnlyOnMobile?: boolean;
   className?: string;
 }
 
@@ -49,12 +52,20 @@ export function ActionButton({
   invalidate,
   onDone,
   success,
+  iconOnlyOnMobile,
   className,
 }: ActionButtonProps) {
   const spec = matrixById.get(action);
   const { run, isPending } = useAction(action);
   const { can, reason } = usePermission();
   const [confirming, setConfirming] = useState(false);
+  // The tail of the morph: press -> spinner -> drawn checkmark, then back to normal.
+  const [settled, setSettled] = useState(false);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+  }, []);
 
   if (!spec) return null;
 
@@ -64,7 +75,12 @@ export function ActionButton({
 
   const fire = async () => {
     const result = await run({ params, body, query, optimistic, invalidate, success });
-    if (result !== null) onDone?.(result);
+    if (result !== null) {
+      setSettled(true);
+      if (settleTimer.current) clearTimeout(settleTimer.current);
+      settleTimer.current = setTimeout(() => setSettled(false), 1400);
+      onDone?.(result);
+    }
   };
 
   return (
@@ -73,10 +89,19 @@ export function ActionButton({
         type="button"
         variant={variant}
         size={size}
-        icon={icon}
+        icon={
+          settled ? (
+            <svg viewBox="0 0 16 16" className="ux-check size-3.5 text-verdict-yes" fill="none" aria-hidden>
+              <path d="M3 8.5 6.5 12 13 4.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : (
+            icon
+          )
+        }
         pending={isPending}
         disabled={!allowed || Boolean(blocked) || Boolean(disabled)}
         title={hint ?? undefined}
+        aria-label={iconOnlyOnMobile ? name : undefined}
         aria-describedby={hint ? `${action}-hint` : undefined}
         className={clsx(className)}
         onClick={() => {
@@ -84,7 +109,7 @@ export function ActionButton({
           else void fire();
         }}
       >
-        {name}
+        {iconOnlyOnMobile ? <span className="max-sm:sr-only">{name}</span> : name}
       </Button>
       {hint ? (
         <span id={`${action}-hint`} className="sr-only">

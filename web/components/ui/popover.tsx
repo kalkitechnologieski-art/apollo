@@ -23,8 +23,7 @@ export function PopoverPanel({
           align={align}
           sideOffset={6}
           className={clsx(
-            'kk-panel z-50 max-h-[min(70dvh,32rem)] overflow-y-auto p-2.5',
-            'data-[state=open]:animate-none',
+            'kk-panel ux-pop z-50 max-h-[min(70dvh,32rem)] overflow-y-auto p-2.5',
             panelClassName,
           )}
         >

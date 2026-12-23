@@ -106,7 +106,10 @@ class CapabilityEngine:
         from hmac import new as hmac_new  # noqa: PLC0415
         from hashlib import sha256 as _sha  # noqa: PLC0415
 
-        return b64e(hmac_new(self._secret.encode("utf-8"), f"capability|v1|{blob}".encode("utf-8"), _sha()).digest())
+        # `digestmod` must be the constructor (or a name), not an instance: hmac calls
+        # `digestmod.new(...)` on a non-callable, and a hash object has no `.new`. Passing `_sha()`
+        # made every `/taps/{id}/approve` answer 500 the moment a capability was actually minted.
+        return b64e(hmac_new(self._secret.encode("utf-8"), f"capability|v1|{blob}".encode("utf-8"), _sha).digest())
 
 
 def new_tap_id() -> str:

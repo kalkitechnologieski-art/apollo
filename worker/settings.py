@@ -24,6 +24,7 @@ never reads it to decide whether to talk to a human.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as _dt
 import os
 from collections.abc import Mapping as MappingABC
@@ -37,7 +38,7 @@ from collectors import http as http_mod
 from collectors import memory as memory_mod
 from collectors import tier2 as tier2_mod
 from collectors import validate
-from worker import clock, db, jobs, redis_keys, tenancy
+from worker import agents, clock, db, jobs, redis_keys, tenancy
 
 # --------------------------------------------------------------------------- #
 # the box, as the charter describes it (CONTRACT §7, agents.md RAM discipline)
@@ -736,6 +737,14 @@ CRON_SPECS: tuple[CronSpec, ...] = (
     CronSpec("fanout:crm_sync_reconcile", minute=35, hour=5, why="mirror reconciliation, never a dispatch"),
     CronSpec("fanout:dedupe_nightly", minute=30, hour=2, why="nightly DuckDB dedupe pass"),
     CronSpec("fanout:archive_monthly", minute=15, hour=1, day_of_month=1, why="monthly ZSTD Parquet partition write"),
+    # -- autonomous agents (worker/agents.py) ---------------------------------
+    # One entry per *scheduled* agent; the event-triggered ones (detective,
+    # strategist, concierge) are JOB_FUNCTIONS only. Guardian takes even minutes
+    # every 10, sentinel every odd minute (continuous), and scout rides :52 every
+    # six hours -- off the :5 canary grid and off every other fan-out minute.
+    CronSpec("agents:guardian", minute=list(range(8, 60, 10)), why="GUARDIAN-AGENT ops watchdog every 10 min"),
+    CronSpec("agents:sentinel", minute=list(range(1, 60, 2)), why="SENTINEL-AGENT continuous signal judge every 2 min"),
+    CronSpec("agents:scout", minute=52, hour=(0, 6, 12, 18), why="SCOUT-AGENT competitor discovery every 6 h"),
 )
 
 IST_TZ = _dt.timezone(_dt.timedelta(hours=5, minutes=30), "IST")
@@ -755,6 +764,18 @@ def fanout(name: str) -> Callable[..., Any]:
         rt = ctx.get("rt") if isinstance(ctx, MappingABC) else None
         if rt is None:  # pragma: no cover - arq always gives us a ctx dict
             return {"ran": name, "orgs": 0, "error": "no_runtime"}
+        if getattr(fn, "global_tick", False):
+            # One run per tick, not one per org: a watchdog repeated for N tenants is
+            # N times the reads for the same answer. Bounded like every per-org call,
+            # so a stuck dependency still cannot hold the ARQ slot forever.
+            try:
+                payload = await asyncio.wait_for(fn(ctx), timeout=float(rt.budget.seconds))
+            except TimeoutError:
+                payload = {"error": "timeout"}
+            except Exception as exc:  # noqa: BLE001 - a dead agent must not stall the scheduler
+                payload = {"error": type(exc).__name__}
+            redis_keys.beat(rt.keyspace(_CONTROL_ORG_KEY, {}).redis)
+            return {"ran": name, "orgs": 1, "results": [payload]}
         orgs: tuple[str, ...] = (validate.org8(org8),) if org8 else tenancy.active_orgs(rt.control)
         cursor = tenancy.read_cursor(rt.keyspace(_CONTROL_ORG_KEY, {}))
         ordered = tenancy.rotate(orgs, cursor)
@@ -763,8 +784,15 @@ def fanout(name: str) -> Callable[..., Any]:
         for org in ordered:
             if rt.clock_fn() - started > rt.budget.seconds:
                 break
+            call = fn(ctx, org) if name != "enrich_bulk" else fn(ctx, org, limit or db.CLAIM_BATCH)
+            # A hung crawl must never hold both ARQ slots forever: bound every
+            # per-org call by what is left of this tick's budget, so the
+            # scheduler always comes back and the beat stays meaningful.
+            remaining = max(5.0, float(rt.budget.seconds) - (rt.clock_fn() - started))
             try:
-                payload = await fn(ctx, org) if name != "enrich_bulk" else await fn(ctx, org, limit or db.CLAIM_BATCH)
+                payload = await asyncio.wait_for(call, timeout=min(remaining, float(rt.budget.seconds)))
+            except TimeoutError:
+                payload = {"org8": org, "error": "timeout"}
             except Exception as exc:  # a dead org must not stall the fan-out
                 payload = {"org8": org, "error": type(exc).__name__}
             results.append(payload if isinstance(payload, dict) else {"org8": org, "result": str(payload)})
@@ -777,6 +805,7 @@ def fanout(name: str) -> Callable[..., Any]:
         return {"ran": name, "orgs": len(results), "results": results}
 
     _tick.__name__ = f"fanout_{name}"
+    _tick.__qualname__ = f"fanout_{name}"
     return _tick
 
 
@@ -793,6 +822,13 @@ _JOB_BY_NAME: dict[str, Callable[..., Any]] = {
     "archive_monthly": jobs.archive_monthly,
     "dedupe_nightly": jobs.dedupe_nightly,
     "canary_probe": jobs.canary_probe,
+    # agents (worker/agents.py) -- cron names and event names in one registry
+    "scout": agents.scout,
+    "sentinel": agents.sentinel,
+    "detective": agents.detective,
+    "strategist": agents.strategist,
+    "concierge": agents.concierge,
+    "guardian": agents.guardian,
 }
 
 
@@ -804,12 +840,17 @@ def build_cron_jobs(env: Env) -> list[Any]:
         return []
     out: list[Any] = []
     for spec in CRON_SPECS:
-        kwargs: dict[str, Any] = {"minute": spec.minute, "run_on_startup": spec.run_on_startup, "timezone": IST_TZ}
+        job_name = spec.job.split(":", 1)[1]
+        kwargs: dict[str, Any] = {
+            "name": f"fanout_{job_name}",
+            "minute": spec.minute,
+            "run_at_startup": spec.run_on_startup,
+        }
         if spec.hour is not None:
             kwargs["hour"] = spec.hour
         if spec.day_of_month is not None:
-            kwargs["day_of_month"] = spec.day_of_month
-        out.append(cron(fanout(spec.job.split(":", 1)[1]), **kwargs))
+            kwargs["day"] = spec.day_of_month
+        out.append(cron(fanout(job_name), **kwargs))
     return out
 
 
@@ -820,7 +861,7 @@ def build_cron_jobs(env: Env) -> list[Any]:
 
 FANOUT_JOBS: list[Any] = [fanout(s.job.split(":", 1)[1]) for s in CRON_SPECS]
 
-JOB_FUNCTIONS: list[Any] = [*jobs.JOB_FUNCTIONS, *FANOUT_JOBS]
+JOB_FUNCTIONS: list[Any] = [*jobs.JOB_FUNCTIONS, *FANOUT_JOBS, *agents.EVENT_AGENT_FUNCTIONS]
 
 
 async def on_startup(ctx: Mapping[str, Any], *, factory: Callable[[Env], jobs.Runtime] | None = None) -> jobs.Runtime:
@@ -880,7 +921,7 @@ def redis_settings(env: Env | None = None) -> Any:
         from arq.connections import RedisSettings  # noqa: PLC0415
     except ImportError:  # pragma: no cover
         return url
-    return RedisSettings.from_url(url)
+    return RedisSettings.from_dsn(url)
 
 
 class WorkerSettings:

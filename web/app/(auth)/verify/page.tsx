@@ -20,20 +20,16 @@ function VerifyFlow() {
   const params = useSearchParams();
   const token = params.get('token');
   const [email, setEmail] = useState('');
-  const [done, setDone] = useState(Boolean(token));
+  // Never claim "Confirmed" before the gateway has answered: a token in the URL is not a result.
+  const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
 
   const resend = async () => {
-    setBusy(true);
     setError(null);
     try {
       await api.auth.verifyEmail({ resend: true });
-      setDone(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.plain : 'The resend did not reach the gateway.');
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -60,7 +56,7 @@ function VerifyFlow() {
           />
           {done ? (
             <p role="status" className="text-sm text-verdict-yes">
-              Confirmed. You can sign in now.
+              Confirmed. <a href="/login" className="underline underline-offset-2">Sign in</a> to continue.
             </p>
           ) : null}
         </div>

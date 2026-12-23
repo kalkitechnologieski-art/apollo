@@ -1,0 +1,90 @@
+// kalki-edge - Cloudflare edge layer for kalki (PLACEHOLDER TEMPLATE).
+// Copy over wrangler.jsonc on a fresh account and fill every REPLACE_WITH_*.
+// Golden rule: NEVER add run_worker_first: ["/*"]. The worker only runs for the
+// API and shortlink paths below; everything else is served by Static Assets.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kalki-edge",
+  "main": "worker/index.ts",
+  "account_id": "REPLACE_WITH_ACCOUNT_ID",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "assets": {
+    "directory": "./out",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Only these prefixes invoke the worker. Static assets stay free/unlimited.
+    "run_worker_first": ["/api/edge/*", "/go/*"]
+  },
+
+  "observability": {
+    "enabled": true,
+    // Head sampling keeps log volume (and cost) bounded; raise only while debugging.
+    "head_sampling_rate": 0.1
+  },
+
+  "kv_namespaces": [
+    {
+      "binding": "MAP_CACHE",
+      // REPLACE_WITH: `wrangler kv namespace create MAP_CACHE` output.
+      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+    }
+  ],
+
+  "d1_databases": [
+    {
+      "binding": "EDGE_DB",
+      "database_name": "kalki-edge",
+      // REPLACE_WITH: `wrangler d1 create kalki-edge` output.
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+
+  "r2_buckets": [
+    {
+      "binding": "ARCHIVE",
+      // Cold Parquet snapshots + audit PDFs. No R2 custom domain needed.
+      "bucket_name": "kalki-r2-vault"
+    }
+  ],
+
+  "ai": {
+    "binding": "AI"
+  },
+
+  "queues": {
+    "producers": [
+      { "binding": "CAPTURE_Q", "queue": "kalki-capture-queue" }
+    ],
+    "consumers": [
+      {
+        "queue": "kalki-capture-queue",
+        // One consumer invocation handles up to 100 capture messages.
+        "max_batch_size": 100,
+        "max_batch_timeout": 30,
+        "max_retries": 5
+        // Add after creating the DLQ: "dead_letter_queue": "kalki-capture-dlq"
+      }
+    ]
+  },
+
+  "vars": {
+    "ENVIRONMENT": "production",
+    // Offline/dev only. Must stay "false" in production: Turnstile is the
+    // public-form bot gate. Set via .dev.vars for local work instead of here.
+    "TURNSTILE_BYPASS": "false",
+    // Comma-separated browser origins allowed to POST /api/edge/capture.
+    // Empty = no CORS headers (same-origin only). "*" = allow all.
+    "CAPTURE_ALLOWED_ORIGINS": "",
+    // Empty = queue consumer runs in dry-run mode (stages to D1, acks).
+    "VPS_INGEST_URL": "",
+    // Hard daily neuron cap (owner playbook: 8k even though the plan grants 10k).
+    "AI_DAILY_NEURON_CAP": "8000",
+    // Only these model ids can be requested; the first is the default.
+    "AI_MODEL_ALLOWLIST": "@cf/ibm-granite/granite-4.0-h-micro",
+    // Per-IP limit when AI_SHARED_SECRET is not set.
+    "AI_RATE_LIMIT_PER_HOUR": "20"
+  }
+}
+

@@ -77,6 +77,8 @@ KNOWN_PROFILES = frozenset(REQUIRED)
 # strings are not written inline where a reader (or a formatter) has to guess where a paren ends.
 CALL_ACCEPTED = "accepted" + "("
 CALL_VERIFY = "verify_inbound" + "("
+#: The response fields that identify a staged-tap 202 (see the exemption in the 202 test).
+STAGED_TAP_FIELDS = frozenset({"tap_id", "body_sha256", "sends"})
 
 
 @pytest.fixture(scope="module")
@@ -262,6 +264,12 @@ def test_every_async_answer_goes_through_the_one_helper(api_routes: list[APIRout
                 offenders.append(f"{route.path}: anonymous 202 can return {revealable}")
             continue
         if route.response_model is JobAccepted:
+            continue
+        # The staged-tap answer is the one 202 that is not a job: nothing has been queued, the
+        # owner has to approve the tap first, and the response model's job is to say exactly that
+        # (`tap_id` + the granted digest + `sends=False`). It is recognised by that shape rather
+        # than by path so a second staging route inherits the same rule.
+        if STAGED_TAP_FIELDS <= set(getattr(route.response_model, "model_fields", {}) or {}):
             continue
         try:
             source = inspect.getsource(route.endpoint)

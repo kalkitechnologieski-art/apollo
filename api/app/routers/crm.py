@@ -20,7 +20,7 @@ from app.deps import (PROFILE_SIGNED, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ
 from app.schemas.common import JobAccepted
 from app.schemas.ops import CrmReconcileRequest, CrmSyncRequest, CrmWebhookPayload
 from app.services import taps as tap_flow
-from app.services.arq_submit import JOB_CRM_RECONCILE, JOB_CRM_SYNC, submit_and_record
+from app.services.arq_submit import JOB_CRM_SYNC_RECONCILE, submit_and_record
 from app.services.espocrm_sync import reject_replay, verify_inbound
 from app.services.ports import TenantRepo
 from app.services.redis_store import channel
@@ -56,7 +56,8 @@ async def crm_sync(request: Request, body: CrmSyncRequest,
     """Pull-only. A sync writes to our schema; it never touches the CRM, so no tap is needed."""
     svc = services_of(request)
     since = int(body.since or (time.time() - 86_400))
-    job_id = await submit_and_record(svc, JOB_CRM_SYNC, org8=repo.org8, kind=JOB_CRM_SYNC,
+    job_id = await submit_and_record(svc, JOB_CRM_SYNC_RECONCILE, org8=repo.org8,
+                                    kind=JOB_CRM_SYNC_RECONCILE,
                                     args={"org_id": repo.org_id, "since": since, "limit": body.limit},
                                     meta={"since": since})
     await svc.audit.record(request, action="crm.sync", target=job_id, actor=principal.user_id, org8=repo.org8,
@@ -82,7 +83,8 @@ async def crm_reconcile(request: Request, body: CrmReconcileRequest,
                                          path="/api/v1/crm/reconcile", body=payload, lane="manual",
                                          note=f"reconcile {body.scope}")
         payload["tap_id"] = str(tap["id"])  # type: ignore[index]
-    job_id = await submit_and_record(svc, JOB_CRM_RECONCILE, org8=repo.org8, kind=JOB_CRM_RECONCILE,
+    job_id = await submit_and_record(svc, JOB_CRM_SYNC_RECONCILE, org8=repo.org8,
+                                    kind=JOB_CRM_SYNC_RECONCILE,
                                     args={"org_id": repo.org_id, **payload}, meta={"dry_run": body.dry_run})
     await svc.audit.record(request, action="crm.reconcile", target=job_id, actor=principal.user_id,
                            org8=repo.org8, meta=payload)

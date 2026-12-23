@@ -30,7 +30,9 @@ export function Field({
       </label>
       {children(id)}
       {error ? (
-        <p className="text-xs text-verdict-no">{error}</p>
+        <p role="alert" className="text-xs text-verdict-no">
+          {error}
+        </p>
       ) : hint ? (
         <p className="text-xs text-muted">{hint}</p>
       ) : null}

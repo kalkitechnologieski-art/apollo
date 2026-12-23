@@ -25,13 +25,13 @@ export function ToastHost() {
     <div
       aria-live="polite"
       aria-relevant="additions text"
-      className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2"
+      className="ux-toast-host pointer-events-none fixed right-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2"
     >
       {toasts.map((toast) => (
         <article
           key={toast.id}
           className={clsx(
-            'kk-panel pointer-events-auto border bg-obsidian-850/97 px-3.5 py-3 backdrop-blur-sm',
+            'kk-panel ux-toast pointer-events-auto border bg-obsidian-850/97 px-3.5 py-3 backdrop-blur-sm',
             TONE_STYLE[toast.tone],
           )}
         >

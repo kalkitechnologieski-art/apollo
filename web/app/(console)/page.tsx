@@ -11,7 +11,9 @@ import { ActionButton } from '../../components/action-button';
 import { PageHeader, Panel } from '../../components/page-header';
 import { EmptyState, MissingRead } from '../../components/empty-state';
 import { StatusPill, statusFor } from '../../components/status-pill';
+import { Button } from '../../components/ui/button';
 import { CardSkeleton } from '../../components/ui/skeleton';
+import { Ticker } from '../../components/ui/ticker';
 import { clsx } from 'clsx';
 
 const FUNNEL = [
@@ -42,7 +44,7 @@ export default function OverviewPage() {
   const max = Math.max(1, today?.consumers_found ?? 1);
 
   return (
-    <div className="space-y-5">
+    <div className="ux-stagger space-y-5">
       <PageHeader
         title={`${brand?.org_name ?? me?.org8 ?? 'Your'} workspace`}
         blurb="What the pipeline did today, what is running now, and what is waiting for your approval."
@@ -75,11 +77,30 @@ export default function OverviewPage() {
           <div className="p-4">
             <CardSkeleton lines={2} />
           </div>
-        ) : counters.isError || !today ? (
+        ) : counters.isError ? (
           <div className="p-4">
-            <MissingRead
-              what="Today’s counters"
-              gapId="G8"
+            {isNotFound(counters.error) ? (
+              <MissingRead what="Today’s counters" gapId="G8" />
+            ) : (
+              <EmptyState
+                size="sm"
+                title="Today’s counters could not be loaded"
+                nextStep="Retry the read. If it keeps failing, your session or the gateway is the problem, not the data."
+                action={
+                  <Button size="xs" onClick={() => void counters.refetch()}>
+                    Try again
+                  </Button>
+                }
+              />
+            )}
+          </div>
+        ) : !today ? (
+          <div className="p-4">
+            <EmptyState
+              size="sm"
+              title="No counters have been written for today yet"
+              nextStep="The worker writes one row per day as it collects. Run a poll from the signals screen to create the first activity."
+              action={<ActionButton action="signals.pollNow" invalidate={[['ops']]} />}
             />
           </div>
         ) : (
@@ -97,13 +118,15 @@ export default function OverviewPage() {
                   <div className="relative h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-obsidian-800">
                     <div
                       className={clsx(
-                        'h-full rounded-full transition-[width] duration-500',
+                        'h-full origin-left rounded-full transition-transform duration-500',
                         step.key === 'sent' ? 'bg-verdict-yes' : 'bg-gold-500/85',
                       )}
-                      style={{ width: `${Math.max(2, (value / max) * 100)}%` }}
+                      style={{ transform: `scaleX(${Math.max(0.02, value / max)})` }}
                     />
                   </div>
-                  <span className="kk-num w-16 shrink-0 text-right text-lg text-parchment">{num(value)}</span>
+                  <span className="kk-num w-16 shrink-0 text-right text-lg text-parchment">
+                    <Ticker value={value} />
+                  </span>
                   <span className="hidden w-40 shrink-0 text-2xs text-muted sm:block">{step.note}</span>
                 </li>
               );
@@ -124,6 +147,17 @@ export default function OverviewPage() {
         >
           {taps.isPending ? (
             <CardSkeleton lines={2} />
+          ) : taps.isError ? (
+            <EmptyState
+              size="sm"
+              title="The approval queue could not be loaded"
+              nextStep="Retry the read before assuming nothing is waiting: an empty list and a failed list look the same otherwise."
+              action={
+                <Button size="xs" onClick={() => void taps.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
           ) : staged.length === 0 ? (
             <EmptyState
               size="sm"
@@ -165,7 +199,20 @@ export default function OverviewPage() {
           {jobs.isPending ? (
             <CardSkeleton lines={2} />
           ) : jobs.isError ? (
-            <MissingRead what="Job queue depth" gapId="G4" />
+            isNotFound(jobs.error) ? (
+              <MissingRead what="Job queue depth" gapId="G4" />
+            ) : (
+              <EmptyState
+                size="sm"
+                title="The job queue could not be loaded"
+                nextStep="Retry once. Running enrichment is not lost by a failed read; it just cannot be shown."
+                action={
+                  <Button size="xs" onClick={() => void jobs.refetch()}>
+                    Try again
+                  </Button>
+                }
+              />
+            )
           ) : running.length === 0 ? (
             <EmptyState
               size="sm"
@@ -201,7 +248,20 @@ export default function OverviewPage() {
         {health.isPending ? (
           <CardSkeleton lines={2} />
         ) : health.isError ? (
-          <MissingRead what="Lane health" gapId="G8" />
+          isNotFound(health.error) ? (
+            <MissingRead what="Lane health" gapId="G8" />
+          ) : (
+            <EmptyState
+              size="sm"
+              title="Lane health could not be loaded"
+              nextStep="Retry the read. Health is a live probe, so a failure here is usually the gateway, not your workspace."
+              action={
+                <Button size="xs" onClick={() => void health.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
+          )
         ) : (
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {[
@@ -227,4 +287,8 @@ export default function OverviewPage() {
       </Panel>
     </div>
   );
+}
+
+function isNotFound(error: unknown): boolean {
+  return (error as { status?: number } | null)?.status === 404;
 }

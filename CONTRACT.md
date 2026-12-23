@@ -165,9 +165,9 @@ GET /footprints/{id}/metrics     (time series for the chart)
 GET/PUT /org/fields                  (CRM column definitions, per tenant)
 GET  /connect                        POST /connect/{capability}/start
 POST /connect/callback  GET /connect/callback   DELETE /connect/{capability}     (revoke)
-GET  /whatsapp/binding               GET /whatsapp/templates
+GET/POST/DELETE /whatsapp/binding  GET /whatsapp/templates
 POST /outreach/preview               POST /outreach/send               (stages a tap, never sends)
-GET  /inbox  PATCH /inbox/{id}       POST /inbox/{id}/messages         (thread replies)
+GET  /inbox  PATCH /inbox/{id}       GET/POST /inbox/{id}/messages     (thread feed; replies stage a tap)
 ```
 
 Rules for that surface: `POST /connect/{capability}/start` returns a URL and stores nothing secret

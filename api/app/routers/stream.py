@@ -21,6 +21,7 @@ from starlette.responses import StreamingResponse
 
 from app.core.errors import ApiError, ErrorCode
 from app.deps import PROFILE_SESSION_READ, budget, identity, profile, services_of
+from app.services.contactable_map_gate import classify_row, passes_map_gate
 from app.services.redis_store import ALL_EVENTS, channel
 
 router = APIRouter(tags=["stream"])
@@ -103,12 +104,13 @@ def _closer(subs: list[Any]) -> Any:
 async def stream_map(request: Request, principal: Any = Depends(identity),
                      platform: str | None = Query(default=None, max_length=32),
                      signal_type: str | None = Query(default=None, pattern=r"^(comment|review|hiring)$"),
-                     min_score: int = Query(default=0, ge=0, le=100)) -> StreamingResponse:
+                     min_score: int = Query(default=0, ge=0, le=100),
+                     strict_both: bool = Query(default=False)) -> StreamingResponse:
     """The live half of the Signal Map (blueprint §3.3b).
 
     Same org-scoped channel family as `/stream`: the subscriber joins only `k:<org8>:ev:signal_dot`,
-    so no map client can ever receive another tenant's dot. The filter runs on the server before a
-    frame is written, so a WhatsApp-style saved bandwidth budget holds for GPS-dense feeds too.
+    so no map client can ever receive another tenant's dot. The Contactable-Only Map Gate runs on
+    the server before a frame is written so `HANDLE_ONLY` entities never blink on the map.
     """
     svc = services_of(request)
     await budget(request, principal)
@@ -118,7 +120,8 @@ async def stream_map(request: Request, principal: Any = Depends(identity),
                        "This session has no organisation to stream. Switch organisation or impersonate one.")
     sub = svc.pubsub.subscribe(channel(org8, "signal_dot"))
     return StreamingResponse(
-        _pump_map(request, svc, sub, platform=platform, signal_type=signal_type, min_score=min_score),
+        _pump_map(request, svc, sub, platform=platform, signal_type=signal_type,
+                  min_score=min_score, strict_both=strict_both),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Content-Encoding": "identity",
                  "Retry": str(RETRY_MS)},
@@ -126,7 +129,8 @@ async def stream_map(request: Request, principal: Any = Depends(identity),
 
 
 async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | None,
-                    signal_type: str | None, min_score: int) -> AsyncIterator[str]:
+                    signal_type: str | None, min_score: int,
+                    strict_both: bool = False) -> AsyncIterator[str]:
     out: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
     reader = asyncio.create_task(_read_signal(sub, out))
     deadline = time.monotonic() + svc.settings.sse_max_seconds
@@ -152,7 +156,14 @@ async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | Non
                     continue
             except (TypeError, ValueError):
                 pass
+            contact = classify_row(payload)
+            if not passes_map_gate(contact.tier, strict_both=strict_both):
+                continue
             body = {k: v for k, v in payload.items() if k != "event"}
+            body["contact_tier"] = contact.tier
+            body["email_ready"] = contact.email_ready
+            body["wa_ready"] = contact.wa_ready
+            body["contact_badge"] = contact.badge
             yield f"event: signal_dot\ndata: {json.dumps(body, separators=(',', ':'), default=str)}\n\n"
     finally:
         reader.cancel()

@@ -1,5 +1,5 @@
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { CornerDownLeft, Search } from 'lucide-react';
 import { BUTTON_MATRIX } from '../lib/actions';
@@ -18,7 +18,8 @@ const DESTINATIONS = [
   { label: 'CRM sync', hint: 'sync, reconcile, webhook health', href: '/crm-sync' },
   { label: 'Approvals', hint: 'staged actions awaiting a tap', href: '/taps' },
   { label: 'Settings', hint: 'caps, send window, members, credentials', href: '/settings' },
-  { label: 'Security', hint: 'two-step and your live sessions', href: '/reset' },
+  { label: 'Password reset', hint: 'request a single-use reset link', href: '/reset' },
+  { label: 'Two-step setup', hint: 'enrol an authenticator, recovery codes', href: '/mfa' },
   { label: 'Platform requests', hint: 'approve and suspend organisations', href: '/admin' },
 ];
 
@@ -44,6 +45,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const optionId = (i: number) => `${listId}-option-${i}`;
 
   const items = useMemo<Item[]>(() => {
     const runnable = BUTTON_MATRIX.filter((spec) => !spec.params?.length && spec.verb !== 'GET').map<Item>(
@@ -70,6 +73,12 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
 
   useEffect(() => setIndex(0), [query]);
 
+  // Arrow keys must keep the highlighted row visible in a 52dvh list.
+  useEffect(() => {
+    const node = listRef.current?.querySelector<HTMLElement>(`[data-index="${index}"]`);
+    node?.scrollIntoView({ block: 'nearest' });
+  }, [index]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -93,8 +102,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-obsidian-950/80" />
+        <Dialog.Overlay className="ux-overlay fixed inset-0 z-[70] bg-obsidian-950/80 backdrop-blur-[2px]" />
         <Dialog.Content
+          aria-describedby={undefined}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown') {
               event.preventDefault();
@@ -103,11 +113,12 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               event.preventDefault();
               setIndex((i) => Math.max(0, i - 1));
             } else if (event.key === 'Enter') {
+              event.preventDefault();
               const item = items[index];
               if (item) void activate(item);
             }
           }}
-          className="kk-panel fixed left-1/2 top-[14dvh] z-[71] w-[min(38rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden p-0"
+          className="kk-panel ux-palette fixed left-1/2 top-[14dvh] z-[71] w-[min(38rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden p-0"
         >
           <Dialog.Title className="sr-only">Command palette</Dialog.Title>
           <div className="flex items-center gap-2 border-b kk-hairline px-3.5 py-2.5">
@@ -118,11 +129,16 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Go to a screen, or run a control"
               aria-label="Search screens and controls"
+              role="combobox"
+              aria-expanded
+              aria-controls={listId}
+              aria-activedescendant={items[index] ? optionId(index) : undefined}
+              aria-autocomplete="list"
               className="w-full bg-transparent text-base text-parchment placeholder:text-faint focus:outline-none"
             />
             <kbd className="kk-num rounded border border-obsidian-600 px-1.5 py-0.5 text-2xs text-faint">esc</kbd>
           </div>
-          <div ref={listRef} role="listbox" aria-label="Results" className="max-h-[52dvh] overflow-y-auto p-1.5">
+          <div id={listId} ref={listRef} role="listbox" aria-label="Results" className="max-h-[52dvh] overflow-y-auto p-1.5">
             {items.length === 0 ? (
               <p className="px-2.5 py-6 text-sm text-muted">
                 Nothing matches “{query}”. Controls that need a selected row are only offered from that row.
@@ -134,6 +150,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 return (
                   <button
                     key={item.key}
+                    id={optionId(i)}
+                    data-index={i}
                     type="button"
                     role="option"
                     aria-selected={i === index}

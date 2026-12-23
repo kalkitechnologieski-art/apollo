@@ -75,6 +75,13 @@ export default function RequestAccessPage() {
             created until an administrator taps approve.
           </p>
         </div>
+
+        <p className="text-xs text-muted">
+          Already approved?{' '}
+          <a href="/login" className="text-gold-500 underline underline-offset-2">
+            Sign in
+          </a>
+        </p>
       </div>
     );
   }

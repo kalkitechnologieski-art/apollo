@@ -15,7 +15,7 @@ export function OrgSwitcher() {
     <PopoverPanel
       panelClassName="w-72"
       trigger={
-        <Button variant="ghost" size="sm" className="max-w-[15rem] justify-between gap-2" aria-label="Switch organisation">
+        <Button variant="ghost" size="sm" className="max-w-[9.5rem] justify-between gap-2 sm:max-w-[15rem]" aria-label="Switch organisation">
           <span className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden
@@ -58,8 +58,8 @@ export function OrgSwitcher() {
                   }}
                   className={
                     isActive
-                      ? 'flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-obsidian-800 px-2 py-1.5 text-left'
-                      : 'flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-obsidian-800'
+                      ? 'ux-tap flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-obsidian-800 px-2 py-1.5 text-left'
+                      : 'ux-tap flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-obsidian-800'
                   }
                 >
                   <span className="min-w-0">

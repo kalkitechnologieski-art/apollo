@@ -52,7 +52,12 @@ const INVOKERS: Record<string, Invoker> = {
 
   'competitors.reload': () => api.competitors.list(),
   'competitors.add': ({ body }) => api.competitors.add(body as never),
-  'competitors.remove': ({ params }) => api.competitors.remove(param(params, 'id')),
+  // DELETE answers 204 with no body; resolving a marker is what lets the caller tell a
+  // completed removal from a failed one (both would otherwise be `null`).
+  'competitors.remove': async ({ params }) => {
+    await api.competitors.remove(param(params, 'id'));
+    return { removed: true } as const;
+  },
 
   'lists.save': ({ body }) => api.lists.create(body as never),
   'views.save': ({ body }) => api.views.create(body as never),
@@ -78,9 +83,12 @@ const INVOKERS: Record<string, Invoker> = {
   'org.membersRefresh': () => api.org.members(),
 
   'platform.reloadOrgs': () => api.platform.orgs(),
-  'platform.approveRequest': ({ params }) => api.platform.approveOrg(param(params, 'id')),
-  'platform.suspendOrg': ({ params }) => api.platform.suspendOrg(param(params, 'id')),
-  'platform.impersonate': ({ params }) => api.platform.impersonate(param(params, 'id')),
+  'platform.approveRequest': ({ params, body }) =>
+    api.platform.approveOrg(param(params, 'id'), body as { plan_id?: string } | undefined),
+  'platform.suspendOrg': ({ params, body }) =>
+    api.platform.suspendOrg(param(params, 'id'), body as { reason?: string } | undefined),
+  'platform.impersonate': ({ params, body }) =>
+    api.platform.impersonate(param(params, 'id'), body as { role?: 'founder' | 'operator' | 'viewer'; reason?: string } | undefined),
   'platform.exitImpersonation': ({ params }) => api.platform.abandonImpersonation(param(params, 'id')),
 
   'ops.health': () => api.ops.health(),

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Kalki discovery lane every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:15
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

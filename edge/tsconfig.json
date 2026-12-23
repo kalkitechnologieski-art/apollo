@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    // DOM is only here to provide Request/Response/fetch shapes for editor
+    // checking; the real runtime types come from worker/bindings.d.ts.
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "allowJs": true,
+    "checkJs": false,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["worker/**/*.ts", "queue/**/*.ts", "worker/**/*.d.ts", "lib/**/*.mjs"]
+}
+

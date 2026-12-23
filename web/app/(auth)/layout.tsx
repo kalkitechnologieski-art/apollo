@@ -3,7 +3,7 @@ import { ShieldCheck } from 'lucide-react';
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
+    <main id="kalki-main" className="grid min-h-dvh lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
       <section className="relative hidden flex-col justify-between border-r kk-hairline bg-obsidian-950/60 px-10 py-9 lg:flex">
         <div className="flex items-center gap-2.5">
           <span
@@ -48,8 +48,20 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
       </section>
 
       <section className="flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-[24rem]">{children}</div>
+        <div className="ux-view-enter w-full max-w-[24rem]">
+          {/* The marketing rail is hidden on phones, so the wordmark lives here for them. */}
+          <div className="mb-7 flex items-center gap-2.5 lg:hidden">
+            <span
+              aria-hidden
+              className="grid size-8 place-items-center rounded-[var(--radius-sm)] border border-gold-600 text-gold-500"
+            >
+              K
+            </span>
+            <span className="text-md font-medium tracking-tight text-parchment">KALKI OS</span>
+          </div>
+          {children}
+        </div>
       </section>
-    </div>
+    </main>
   );
 }
