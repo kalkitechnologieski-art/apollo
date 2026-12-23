@@ -80,6 +80,24 @@ docker exec -i "$CONTAINER" mariadb \
   --protocol=socket -u root --password="$MARIADB_ROOT_PASSWORD" \
   --batch --show-warnings -D "$SCHEMA" < "$SRC"
 
+# Migrations 002-004 are part of the tenant shape (industry packs, WhatsApp
+# outreach incl. message_events, enrichment state incl. the hop column). 001
+# alone leaves the gateway reading tables that do not exist, so apply the full
+# set after 001. Every statement is CREATE/ALTER ... IF NOT EXISTS, so a
+# re-run against a migrated tenant is a no-op.
+for MIG in 002-signals-industry.sql 003-whatsapp-outreach.sql 004-enrichment-state.sql; do
+  MSRC="${HERE}/../tenant/${MIG}"
+  [ -f "$MSRC" ] || { echo "missing migration: $MSRC" >&2; exit 3; }
+  MRENDERED="$(mktemp)"
+  if [ "${KALKI_COLLATE:-utf8mb4_uca1400_ai_ci}" != "utf8mb4_uca1400_ai_ci" ]; then
+    sed -e "s/utf8mb4_uca1400_ai_ci/${KALKI_COLLATE}/g" -e "s/{{SCHEMA}}/${SCHEMA}/g" "$MSRC" > "$MRENDERED"
+  else
+    sed -e "s/{{SCHEMA}}/${SCHEMA}/g" "$MSRC" > "$MRENDERED"
+  fi
+  docker exec -i "$CONTAINER" mariadb --protocol=socket -u root --password="$MARIADB_ROOT_PASSWORD" --batch -D "$SCHEMA" < "$MRENDERED"
+  rm -f "$MRENDERED"
+done
+
 # Prove it, in the same exit path. Fifteen is the count in 001-tenant.sql; an
 # older template applied to a newer expectation is exactly as broken as the
 # reverse, and both look like a green run.

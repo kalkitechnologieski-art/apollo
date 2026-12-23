@@ -198,6 +198,15 @@ class TenantPoolRegistry:
         _assert_org8(org8)
         async with self._lock:
             entry = self._entries.get(org8)
+            if entry is not None and getattr(entry.db, "closed", False):
+                # The pool was closed under this entry (idle reaper, eviction race, or a
+                # dead server during boot). Handing it out again wedges every later call
+                # with "Cannot acquire connection after closing pool" until restart, so
+                # drop the entry and fall through to a fresh open.
+                self._entries.pop(org8, None)
+                self.evictions += 1
+                asyncio.create_task(_dispose(entry.db, org8))
+                entry = None
             if entry is not None:
                 entry.last_used = time.monotonic()
                 self._entries.move_to_end(org8)
@@ -278,6 +287,13 @@ class MySqlDbPool:
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+
+    @property
+    def closed(self) -> bool:
+        # aiomysql marks a closing pool instead of raising at close() time; acquire() is
+        # where the RuntimeError surfaces, so the registry checks this before handing
+        # the pool out again. Test doubles without the attribute read as open.
+        return bool(getattr(self._pool, "_closing", False))
 
     async def fetch(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         async with self._pool.acquire() as conn:

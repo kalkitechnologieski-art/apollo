@@ -206,10 +206,13 @@ class OrgRepos:
             log.warning("tenant handle refused: derivation mismatch")
             raise PermissionError("org8 does not belong to this organisation id")
         key = (org_id, org8)
-        cached = self._repos.get(key)
-        if cached is not None:
-            return cached
+        # Resolve the pool on every call: the registry reopens a closed pool (idle
+        # reaper / dead server), and a cached TenantStore would otherwise pin the old,
+        # closed pool object forever. get() is a dict lookup when the pool is warm.
         db = await self._registry.get(org8)
+        cached = self._repos.get(key)
+        if cached is not None and getattr(cached, "_db", None) is db:
+            return cached
         store = TenantStore(db, org_id, org8)
         # Bounded and org-scoped: dropping an entry here costs a pool lookup, never a connection.
         if len(self._repos) > max(8, self._settings.tenant_pool_max * 2):
