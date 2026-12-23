@@ -338,7 +338,8 @@ services:
   kalki-worker:
     image: kalki-worker:${KALKI_IMAGE_TAG:?required}
     build:
-      context: ../worker
+      context: ..
+      dockerfile: worker/Dockerfile
     container_name: kalki-worker
     restart: unless-stopped
     init: true

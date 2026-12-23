@@ -39,7 +39,7 @@ ENV PYTHONUNBUFFERED=1 \
 # for the object store and the internal lanes; tzdata keeps the IST offset honest even
 # though the worker uses a fixed offset rather than a zone.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tzdata \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata gcc libmariadb-dev pkg-config \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 10001 kalki \

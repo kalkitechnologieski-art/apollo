@@ -804,11 +804,11 @@ def build_cron_jobs(env: Env) -> list[Any]:
         return []
     out: list[Any] = []
     for spec in CRON_SPECS:
-        kwargs: dict[str, Any] = {"minute": spec.minute, "run_on_startup": spec.run_on_startup, "timezone": IST_TZ}
+        kwargs: dict[str, Any] = {"minute": spec.minute, "run_at_startup": spec.run_on_startup}
         if spec.hour is not None:
             kwargs["hour"] = spec.hour
         if spec.day_of_month is not None:
-            kwargs["day_of_month"] = spec.day_of_month
+            kwargs["day"] = spec.day_of_month
         out.append(cron(fanout(spec.job.split(":", 1)[1]), **kwargs))
     return out
 
@@ -880,7 +880,7 @@ def redis_settings(env: Env | None = None) -> Any:
         from arq.connections import RedisSettings  # noqa: PLC0415
     except ImportError:  # pragma: no cover
         return url
-    return RedisSettings.from_url(url)
+    return RedisSettings.from_dsn(url)
 
 
 class WorkerSettings:
