@@ -74,11 +74,11 @@ export default function MfaPage() {
         <div>
           <h1 className="text-xl text-parchment">Two-step verification</h1>
           <p className="mt-1 text-sm text-muted">
-            Required for owners and KALKI staff. Codes come from any authenticator app that accepts a setup key.
+            Optional extra security for owners and KALKI staff. You can enable it now or skip and turn it on anytime in Settings.
           </p>
         </div>
-        <Link href="/" className="text-sm text-muted underline underline-offset-2 hover:text-parchment">
-          Back to console
+        <Link href="/" className="shrink-0 text-sm text-gold-500 underline underline-offset-2 hover:text-gold-300">
+          Skip for now
         </Link>
       </header>
 

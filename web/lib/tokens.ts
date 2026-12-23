@@ -4,25 +4,68 @@
  * meters) reads these so a token change is one edit. Keep both in step.
  */
 export const palette = {
-  obsidian950: '#060C1C',
-  obsidian900: '#0B132B',
-  obsidian850: '#0E1834',
-  obsidian800: '#121F42',
-  obsidian700: '#1B2C56',
-  obsidian600: '#26396A',
-  parchment: '#E8EDF8',
-  parchmentDim: '#C6D0E6',
-  muted: '#96A3C4',
-  faint: '#6E7C9E',
-  gold300: '#E3CE8A',
-  gold400: '#D9B84A',
-  gold500: '#C9A227',
-  gold600: '#A8851B',
-  goldDeep: '#8A6F1B',
-  yes: '#56B880',
-  warn: '#D8A02B',
-  no: '#E06A5A',
-  cool: '#7FA6E8',
+  obsidian950: '#02040A', // Void
+  obsidian900: '#060A16', // Nebula
+  obsidian850: '#0C1224', // Orbital
+  obsidian800: '#111A33',
+  obsidian700: '#172447',
+  obsidian600: '#22345F',
+  parchment: '#F8FAFC', // Text Star
+  parchmentDim: '#DBE3F0',
+  muted: '#94A3B8', // Text Lunar
+  faint: '#475569', // Text Dust
+  gold300: '#F6E3AE',
+  gold400: '#EFCC73',
+  gold500: '#E5B84B', // Solar Gold
+  gold600: '#F59E0B', // Solar Corona
+  goldDeep: '#9E7718',
+  yes: '#14B8A6', // Vastu Teal
+  warn: '#F59E0B', // Solar Corona
+  no: '#EF4444', // Nova Crimson
+  cool: '#38BDF8', // Ion Blue
+  whatsapp: '#25D366', // WhatsApp Green
+  email: '#A78BFA', // Email Violet
+} as const;
+
+export const spaceTokens = {
+  void: palette.obsidian950,
+  nebula: palette.obsidian900,
+  orbital: palette.obsidian850,
+  solarGold: palette.gold500,
+  solarCorona: palette.gold600,
+  vastuTeal: palette.yes,
+  ionBlue: palette.cool,
+  novaCrimson: palette.no,
+  whatsappGreen: palette.whatsapp,
+  emailViolet: palette.email,
+  textStar: palette.parchment,
+  textLunar: palette.muted,
+  textDust: palette.faint,
+} as const;
+
+export type ContactTier = 'DUAL_GOLD' | 'SINGLE_READY' | 'HANDLE_ONLY';
+
+export const contactTierMeta = {
+  DUAL_GOLD: {
+    label: '[DUAL GOLD]',
+    color: palette.gold500,
+    description: 'Verified email and WhatsApp-ready phone',
+  },
+  SINGLE_READY_WA: {
+    label: '[WA OK]',
+    color: palette.whatsapp,
+    description: 'WhatsApp-ready phone verified',
+  },
+  SINGLE_READY_EMAIL: {
+    label: '[EMAIL OK]',
+    color: palette.email,
+    description: 'Verified email ready',
+  },
+  HANDLE_ONLY: {
+    label: 'HANDLE ONLY',
+    color: palette.faint,
+    description: 'No verified email or WhatsApp — silent on map',
+  },
 } as const;
 
 /** `osint_provenance.source_tier` (CONTRACT §6) → accent and rank. Lower rank = stronger claim. */

@@ -299,7 +299,16 @@ interface NormalisedChallenge {
 
 function normalise(response: unknown): NormalisedChallenge {
   const value = (response ?? {}) as Record<string, unknown>;
-  const state = (value.state as NormalisedChallenge['state']) ?? 'totp_required';
+  let state: NormalisedChallenge['state'];
+  if (typeof value.state === 'string' && value.state.length > 0) {
+    state = value.state as NormalisedChallenge['state'];
+  } else if (value.mfa_required === true) {
+    state = 'mfa_enrollment_required';
+  } else if (value.mfa_required === false || Boolean(value.user)) {
+    state = 'authenticated';
+  } else {
+    state = 'totp_required';
+  }
   return {
     state,
     needs:
@@ -311,7 +320,7 @@ function normalise(response: unknown): NormalisedChallenge {
             ? 'email'
             : 'totp',
     challengeToken: String(value.challenge_token ?? value.ticket ?? ''),
-    csrfToken: (value.csrf_token as string | undefined) ?? null,
+    csrfToken: ((value.csrf_token ?? value.csrf) as string | undefined) ?? null,
     session: value.session as NormalisedChallenge['session'],
   };
 }
