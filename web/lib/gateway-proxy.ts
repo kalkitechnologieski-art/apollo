@@ -10,7 +10,7 @@
  * the cookie on every following request, which reads as "it logs me in and then nothing works".
  */
 const ORIGIN = (
-  process.env.KALKI_API_PROXY_ORIGIN ?? 'https://clouds-offer-relief-amount.trycloudflare.com'
+  process.env.KALKI_API_PROXY_ORIGIN ?? 'https://api.kalki-intelligence.in'
 ).replace(/\/+$/, '');
 
 /** Hop-by-hop headers, plus the two fetch re-frames on its own. */
@@ -55,7 +55,24 @@ export async function forwardToGateway(req: Request, path: string, search: strin
   const init: RequestInit = { method, headers, redirect: 'manual', cache: 'no-store' };
   if (method !== 'GET' && method !== 'HEAD') init.body = await req.arrayBuffer();
 
-  const upstream = await fetch(target, init);
+  let upstream: Response;
+  try {
+    upstream = await fetch(target, init);
+  } catch (err) {
+    // The target host is not a secret: it is one of the two documented gateway
+    // origins. Naming it, and the network cause, turns an opaque 500 into a fix.
+    const cause = (err as { cause?: { code?: string } })?.cause?.code ?? (err as Error)?.name ?? 'network_error';
+    return Response.json(
+      {
+        error: {
+          code: 'upstream_unreachable',
+          message: `Cannot reach gateway at ${target.origin}: ${cause}`,
+          requestId: crypto.randomUUID(),
+        },
+      },
+      { status: 502, headers: { 'cache-control': 'no-store' } },
+    );
+  }
 
   const out = new Headers();
   upstream.headers.forEach((value, key) => {
