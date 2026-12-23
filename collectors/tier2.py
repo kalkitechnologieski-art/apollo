@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol
 
-from collectors import validate
+from collectors import sessions, validate
 from collectors.base import (
     TIER0,
     TIER1,
@@ -169,28 +169,63 @@ class Tier2:
             if not runner.has_scope_mechanism():
                 return self._result(req, Outcome.UNAVAILABLE, reason="scope_unsupported", degrade_to=TIER1)
 
-        # ---- one session at a time ----------------------------------------- #
-        # The bridge is supplied by the worker (Redis SET NX EX 260). Its absence is a
-        # wiring bug, and the safe reading of a wiring bug on a client's own account is to
-        # refuse: concurrent bursts on one logged-in session is how an account gets
-        # restricted, which is the outcome this tier exists to avoid.
-        slot = ctx.state.get("browser_slot")
-        if slot is None:
-            ctx.note("tier2_refused_no_slot_bridge")
-            return self._result(req, Outcome.DENIED, reason="browser_slot_unwired", degrade_to=TIER1)
-        token = slot.acquire(req.org8, ttl_s=BROWSER_SLOT_TTL_S)
-        if not token:
-            return self._result(req, Outcome.DENIED, reason="browser_slot_held", degrade_to=TIER1)
-        handle = SlotHandle(token=token, release=lambda: slot.release(req.org8, token))
+        # ---- optional platform-session preflight ---------------------------- #
+        # Wired by the worker only when this org has handed over a session
+        # (ctx.state["platform_sessions"]). Absent means the tier behaves exactly as
+        # before: no canary request, no budget, no extra lock. Present means the
+        # session layer gets the first word and the last: its single-flight lease
+        # spans the burst, and a canary challenge refuses the run before a browser is
+        # forked. The policy module cannot send anything; the probe is a GET.
+        guard = ctx.state.get("platform_sessions")
+        lease: sessions.SessionLease | None = None
+        if guard is not None:
+            probe = (
+                sessions.HttpCanaryProbe(ctx.http, req.org8, req.platform)
+                if ctx.http is not None
+                else None
+            )
+            verdict = guard.preflight(req.org8, req.platform, probe)
+            if not verdict.allowed:
+                ctx.note(
+                    "tier2_session_refused",
+                    reason=verdict.reason,
+                    retry_after_s=verdict.retry_after_s,
+                )
+                return self._result(
+                    req, Outcome.DENIED, reason=f"session_{verdict.reason}", degrade_to=TIER1
+                )
+            lease = verdict.lease
         try:
-            return self._run_burst(req, ctx, runner, handle)
+            # ---- one session at a time ------------------------------------- #
+            # The bridge is supplied by the worker (Redis SET NX EX 260). Its absence is a
+            # wiring bug, and the safe reading of a wiring bug on a client's own account is to
+            # refuse: concurrent bursts on one logged-in session is how an account gets
+            # restricted, which is the outcome this tier exists to avoid.
+            slot = ctx.state.get("browser_slot")
+            if slot is None:
+                ctx.note("tier2_refused_no_slot_bridge")
+                return self._result(req, Outcome.DENIED, reason="browser_slot_unwired", degrade_to=TIER1)
+            token = slot.acquire(req.org8, ttl_s=BROWSER_SLOT_TTL_S)
+            if not token:
+                return self._result(req, Outcome.DENIED, reason="browser_slot_held", degrade_to=TIER1)
+            handle = SlotHandle(token=token, _release=lambda: slot.release(req.org8, token))
+            try:
+                return self._run_burst(req, ctx, runner, handle, lease)
+            finally:
+                handle.release()
         finally:
-            handle.release()
+            if lease is not None:
+                lease.release()
 
     # ------------------------------------------------------------------ #
 
     def _run_burst(
-        self, req: CollectRequest, ctx: CollectContext, runner: Any, handle: SlotHandle | None
+        self,
+        req: CollectRequest,
+        ctx: CollectContext,
+        runner: Any,
+        handle: SlotHandle | None,
+        lease: sessions.SessionLease | None = None,
     ) -> CollectResult:
         node: NodeBClient | None = ctx.settings.get("node_b")
         if node is None or not node.configured():
@@ -200,7 +235,7 @@ class Tier2:
             # cgroup scope. That switch is off by default and, when on, still cannot
             # execute unscoped — run_tool(tier=2) builds the MemoryMax argv or raises.
             if ctx.settings.get("tier2_local_executor", False) and runner is not None:
-                return self._run_local(req, ctx, runner, handle)
+                return self._run_local(req, ctx, runner, handle, lease)
             return self._result(req, Outcome.UNAVAILABLE, reason="second_node_absent", degrade_to=TIER1)
         grant = ctx.limiter.try_acquire(req.org8, req.platform)
         if not grant.allowed:
@@ -223,8 +258,12 @@ class Tier2:
             # not dropped, retried one tier cheaper.
             return self._result(req, Outcome.MEMORY, reason="scoped_kill", degrade_to=TIER1, cost=cost)
         if status == 429:
+            if lease is not None:
+                lease.note_challenge("http_429")
             return self._result(req, Outcome.THROTTLED, reason="throttled:429", degrade_to=TIER1, cost=cost)
         if status >= 400:
+            if status in (401, 403) and lease is not None:
+                lease.note_challenge(f"http_{status}")
             return self._result(req, Outcome.BLOCKED, reason=f"burst_status_{status}", degrade_to=TIER1, cost=cost)
 
         document = _burst_document(body)
@@ -259,7 +298,12 @@ class Tier2:
         )
 
     def _run_local(
-        self, req: CollectRequest, ctx: CollectContext, runner: Any, handle: SlotHandle | None
+        self,
+        req: CollectRequest,
+        ctx: CollectContext,
+        runner: Any,
+        handle: SlotHandle | None,
+        lease: sessions.SessionLease | None = None,
     ) -> CollectResult:
         """A scoped, in-process burst. Identical record out, whatever path executed it."""
         grant = ctx.limiter.try_acquire(req.org8, req.platform)
@@ -297,6 +341,8 @@ class Tier2:
             # Sniped by our own cgroup: the job is re-tiered, never discarded.
             return self._result(req, Outcome.MEMORY, reason="scoped_kill", degrade_to=TIER1, cost=cost)
         if outcome is Outcome.THROTTLED:
+            if lease is not None:
+                lease.note_challenge("local_throttled")
             return self._result(req, Outcome.THROTTLED, reason="timeout_budget", degrade_to=TIER1, cost=cost)
         if outcome is not Outcome.OK:
             return self._result(req, outcome, reason=f"local_{outcome.value}", degrade_to=TIER1, cost=cost)
