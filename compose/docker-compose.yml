@@ -119,10 +119,9 @@ services:
       KALKI_API_HOST: ${KALKI_API_HOST:?required}
       KALKI_TLS_EMAIL: ${KALKI_TLS_EMAIL:?required}
     healthcheck:
-      # busybox wget is in the alpine image; the admin /health endpoint answers 200
-      # only when the server finished provisioning, so a half-loaded config is unhealthy
-      # rather than quietly serving 404s for a day.
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/health"]
+      # busybox wget is in the alpine image; Caddy 2's admin API returns 404 on /health
+      # and 200 OK on /config/ once the server finishes provisioning its config.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -167,7 +166,7 @@ services:
     # theatre and the box has no owner.
     networks: [kalki-net, kalki-internal]
     ports:
-      - "127.0.0.1:8000:8000"   # host-side curl for the verify gates only
+      - "127.0.0.1:8000:8080"   # host-side curl for the verify gates only (uvicorn binds :8080)
     volumes:
       # The provisioning templates. Mounted :ro and NOT world/group-writable on
       # the host, because provisioner.py refuses to execute a template whose

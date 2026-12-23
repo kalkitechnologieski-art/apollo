@@ -540,6 +540,7 @@ export const api = {
       min_score?: number;
       pin_code?: string;
       limit?: number;
+      strict_both?: boolean;
     }) => request<MapSignalsPayload>('GET', '/map/signals', { query }),
   },
 

@@ -1,20 +1,18 @@
 @import 'tailwindcss';
 
 /*
-  Obsidian Navy / Imperial Gold. Measured against WCAG relative luminance so the
-  claims in the UI are real:
+  ASTRADESK Space Black / Solar Gold. Measured against WCAG relative luminance:
 
-    gold-500 #C9A227 on obsidian-900 #0B132B  7.6:1   AA normal text, AAA large
-    gold-500 #C9A227 on obsidian-850 #0E1834  7.2:1   AA normal text
-    gold-500 #C9A227 on obsidian-800 #121F42  6.7:1   AA normal text
-    parchment #E8EDF8 on obsidian-900        15.7:1
-    muted #96A3C4 on obsidian-850             6.9:1   (11px labels are safe)
-    success #56B880 on obsidian-900           7.5:1
-    warning #D8A02B on obsidian-900           6.5:1
-    danger  #E06A5A on obsidian-900           5.6:1   AA normal, not used below 12px
-    gold-deep #8A6F1B on obsidian-900         3.8:1   FAILS for text — borders and
-                                                      filled chips only, never a
-                                                      foreground colour at any size.
+    gold-500 #E5B84B on obsidian-900 #060A16  10.3:1  AA/AAA normal text
+    gold-500 #E5B84B on obsidian-850 #0C1224   9.6:1  AA/AAA normal text
+    parchment #F8FAFC on obsidian-900         18.8:1  AAA
+    muted #94A3B8 on obsidian-850              6.8:1  AA (11px labels are safe)
+    vastu-teal #14B8A6 on obsidian-900         8.1:1  AA/AAA
+    solar-corona #F59E0B on obsidian-900       9.1:1  AA/AAA
+    nova-crimson #EF4444 on obsidian-900       5.3:1  AA normal
+    ion-blue #38BDF8 on obsidian-900           9.8:1  AA/AAA
+    whatsapp #25D366 on obsidian-900           9.6:1  AA/AAA
+    email-violet #A78BFA on obsidian-900       7.1:1  AA
 
   The tight pairing is de-emphasised gold text, not gold itself: anything under
   13px that must be read uses parchment-dim or muted, gold carries accent and state.
@@ -30,15 +28,15 @@
   --color-parchment: #f8fafc;
   --color-parchment-dim: #dbe3f0;
   --color-muted: #94a3b8;
-  --color-faint: #64748b;
+  --color-faint: #475569;
 
   --color-gold-300: #f6e3ae;
   --color-gold-400: #efcc73;
   --color-gold-500: #e5b84b;
-  --color-gold-600: #c9922a;
+  --color-gold-600: #f59e0b;
   --color-gold-deep: #9e7718;
 
-  --color-verdict-yes: #2dd4bf;
+  --color-verdict-yes: #14b8a6;
   --color-verdict-warn: #f59e0b;
   --color-verdict-no: #ef4444;
   --color-verdict-cool: #38bdf8;
@@ -233,20 +231,25 @@
 
 /* ---- Signal Map: live blinking dots (blueprint §3, capped at 50 markers) ---- */
 @keyframes kalki-dot-ping {
-  0% { transform: scale(0.55); opacity: 0.85; }
+  0% { transform: scale(0.55); opacity: 0.9; }
   70% { transform: scale(2.8); opacity: 0; }
   100% { transform: scale(2.8); opacity: 0; }
+}
+@keyframes kalki-dot-ping-outer {
+  0% { transform: scale(0.75); opacity: 0.7; }
+  75% { transform: scale(3.4); opacity: 0; }
+  100% { transform: scale(3.4); opacity: 0; }
 }
 .kk-live-dot {
   position: relative;
   width: 14px;
   height: 14px;
   border-radius: 9999px;
-  background: #C9A227;
-  color: #C9A227;
-  border: 2px solid #0B132B;
+  background: #e5b84b;
+  color: #e5b84b;
+  border: 2px solid #060a16;
   cursor: pointer;
-  box-shadow: 0 0 10px rgba(201, 162, 39, 0.6);
+  box-shadow: 0 0 12px rgba(229, 184, 75, 0.65);
 }
 .kk-live-dot::after {
   content: '';
@@ -257,9 +260,42 @@
   animation: kalki-dot-ping 1.8s ease-out infinite;
   pointer-events: none;
 }
-.kk-live-review { background: #EF4444; color: #EF4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.65); }
-.kk-live-hiring { background: #1B7A78; color: #1B7A78; border-radius: 4px; box-shadow: 0 0 10px rgba(27, 122, 120, 0.65); }
+/* DUAL_GOLD: double-ring solar-gold pulsing dot */
+.kk-live-dual-gold {
+  width: 16px;
+  height: 16px;
+  background: #e5b84b;
+  color: #e5b84b;
+  border: 2px solid #02040a;
+  box-shadow: 0 0 0 2px rgba(229, 184, 75, 0.85), 0 0 16px rgba(229, 184, 75, 0.75);
+}
+.kk-live-dual-gold::before {
+  content: '';
+  position: absolute;
+  inset: -11px;
+  border-radius: 9999px;
+  border: 1.5px solid #f59e0b;
+  animation: kalki-dot-ping-outer 2.2s ease-out infinite;
+  animation-delay: 0.35s;
+  pointer-events: none;
+}
+/* SINGLE_READY: single-ring WA OK or EMAIL OK dot */
+.kk-live-wa-ok {
+  background: #25d366;
+  color: #25d366;
+  border-color: #060a16;
+  box-shadow: 0 0 12px rgba(37, 211, 102, 0.65);
+}
+.kk-live-email-ok {
+  background: #a78bfa;
+  color: #a78bfa;
+  border-color: #060a16;
+  box-shadow: 0 0 12px rgba(167, 139, 250, 0.65);
+}
+.kk-live-review { background: #ef4444; color: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.65); }
+.kk-live-hiring { background: #14b8a6; color: #14b8a6; border-radius: 4px; box-shadow: 0 0 10px rgba(20, 184, 166, 0.65); }
 @media (prefers-reduced-motion: reduce) {
+  .kk-live-dot::before,
   .kk-live-dot::after { animation: none; }
 }
 
@@ -282,4 +318,12 @@
   content: ''; position: fixed; inset: 0; z-index: 60; pointer-events: none; opacity: 0.028;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
+/* ---- Performance tiers (CINEMA / BALANCED / LITE) ---- */
+html[data-perf='cinema'] .kk-grain::after { opacity: 0.032; }
+html[data-perf='balanced'] .kk-glass { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+html[data-perf='lite'] .kk-grain::after { display: none; }
+html[data-perf='lite'] .kk-glass { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(12, 18, 36, 0.96); }
+html[data-perf='lite'] .kk-beam::before,
+html[data-perf='lite'] .kk-live-dot::before,
+html[data-perf='lite'] .kk-live-dot::after { animation: none; }
 @media (prefers-reduced-motion: reduce) { .kk-beam::before { animation: none; } }

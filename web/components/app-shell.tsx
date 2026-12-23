@@ -19,6 +19,7 @@ import {
   Swords,
   Tag,
   Users,
+  Zap,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { api } from '../lib/api';
@@ -32,15 +33,24 @@ import { ActionButton } from './action-button';
 
 const NAV = [
   { href: '/', label: 'Overview', icon: GaugeCircle, capability: 'org.read' as const },
-  { href: '/leads', label: 'Leads', icon: Users, capability: 'lead.read' as const },
-  { href: '/signals', label: 'Signals', icon: Radio, capability: 'signal.read' as const },
+  { href: '/workflows', label: 'Workflows', icon: Zap, capability: 'org.read' as const },
   { href: '/map', label: 'Signal Map', icon: MapIcon, capability: 'map.read' as const },
+  { href: '/signals', label: 'Signals', icon: Radio, capability: 'signal.read' as const },
+  { href: '/leads', label: 'Leads', icon: Users, capability: 'lead.read' as const },
   { href: '/competitors', label: 'Competitors', icon: Swords, capability: 'lead.read' as const },
   { href: '/lists', label: 'Lists and views', icon: Tag, capability: 'lead.read' as const },
   { href: '/sessions', label: 'Collection sessions', icon: Sigma, capability: 'browser.control' as const },
   { href: '/crm-sync', label: 'CRM sync', icon: RefreshCcwDot, capability: 'crm.sync' as const },
   { href: '/taps', label: 'Approvals', icon: ShieldCheck, capability: 'tap.read' as const },
   { href: '/settings', label: 'Settings', icon: KeyRound, capability: 'org.read' as const },
+];
+
+const MOBILE_TABS = [
+  { href: '/', label: 'Home', icon: GaugeCircle },
+  { href: '/map', label: 'Map', icon: MapIcon },
+  { href: '/workflows', label: 'Flows', icon: Zap },
+  { href: '/leads', label: 'Leads', icon: Users },
+  { href: '/signals', label: 'Signals', icon: Radio },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -143,7 +153,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <div className="border-t kk-hairline p-2">
           <p className="px-2.5 py-1 text-2xs text-faint">
-            Nothing in this console sends, publishes or spends without your approval on the Approvals screen.
+            Autopilot workflows execute verified outreach automatically. Review-mode exceptions land in Approvals.
           </p>
         </div>
       </aside>
@@ -217,6 +227,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
         </div>
       ) : null}
+
+      <nav
+        aria-label="Mobile quick navigation"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t kk-hairline bg-obsidian-950/95 px-1 pb-[max(env(safe-area-inset-bottom),0.35rem)] pt-1.5 backdrop-blur lg:hidden"
+      >
+        {MOBILE_TABS.map((tab) => {
+          const active = tab.href === '/' ? pathname === '/' : pathname.startsWith(tab.href);
+          return (
+            <Link
+              key={tab.href}
+              href={tab.href}
+              aria-current={active ? 'page' : undefined}
+              className={clsx(
+                'flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-[var(--radius-sm)] py-1 text-[10px] font-medium transition-colors',
+                active ? 'text-gold-500' : 'text-muted hover:text-parchment',
+              )}
+            >
+              <tab.icon className="size-4" aria-hidden />
+              <span className="truncate">{tab.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
 
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>

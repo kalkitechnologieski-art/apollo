@@ -1,0 +1,47 @@
+# Heavy JS / Next.js artifacts
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+
+# Python virtualenvs, bytecode, caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & environment files (keep examples visible)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local databases, cold archives, heavy binary data
+*.parquet
+*.db
+*.sqlite
+*.sqlite*
+*.duckdb
+data/
+artifacts/
+archives/
+
+# Coverage, logs, temp outputs
+.coverage
+coverage/
+htmlcov/
+*.log
+logs/
+
+# Agent orchestration metadata (not project source)
+.agents/teamwork/

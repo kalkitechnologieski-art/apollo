@@ -1,14 +1,16 @@
-# KALKI OS — edge. One listener, :443. Everything else in the stack binds 127.0.0.1
-# (or has no published port at all), so this file is the only place a client can stand.
+# KALKI OS — edge. One public listener, :443, plus an :80 site that answers exactly one path.
 #
-# ACME TLS-ALPN-01, not DNS-01 and not HTTP-01. There is no :80 listener and there will not be
-# one: ALPN proves control of the hostname over the same :443 socket the site already serves, so a
-# single public socket is enough to get a certificate. DNS-01 was the old route and it cost an
-# account with a DNS provider that can edit the zone — a token that can edit DNS can issue certs for
-# the whole zone. ALPN costs nothing, needs no third party, and keeps the deploy rule intact.
-# Two things ALPN cannot do, and both are the operator's decision, not a silent fallback:
-#   - wildcards (`*.host`): needs DNS-01. This file serves ONE named host, so it is not needed.
-#   - a CA that refuses ALPN: needs `:80` published and HTTP-01. Add it deliberately if that happens.
+# Certificates are issued by acme.sh on the host (HTTP-01, webroot) and mounted in as static
+# files, so Caddy never talks to a CA itself. Two facts about this box forced that:
+#   1. Caddy's own ACME solvers never answered here. The automatic :80 server was built with
+#      redirect routes and no challenge route at all, and the TLS-ALPN handshake returned
+#      alert 80 because there was no certificate to select — the validator and the origin were
+#      deadlocking on each other.
+#   2. The provider NATs public :80 into THIS container, not into the host's nginx. The host
+#      nginx answers 0.0.0.0:80 with vhosts for n8n/setu/siddhi and a default that 302s to
+#      https, so anything the CA fetched there walked straight back into a cert-less 443.
+# So the challenge directory is bind-mounted read-only at /srv/acme and served by the :80 site
+# below. acme.sh writes into it on the host and reloads Caddy after a renewal.
 #
 # Env names come from compose/.env via docker-compose.yml's environment block for caddy.
 # A missing one yields an empty site name and a config that REFUSES to load — same house
@@ -18,17 +20,12 @@
 	# Admin API on the container's own loopback only. It is not published to the host and it
 	# is not on any network caddy-shared container can reach: /load on this endpoint is
 	# remote code execution with no auth in front of it. The compose healthcheck hits
-	# 127.0.0.1:2019/health from inside this container, which is the only reason it stays on.
+	# 127.0.0.1:2019/config/ from inside this container, which is the only reason it stays on.
 	admin 127.0.0.1:2019
 
 	# ACME account contact. Expiry notices go here; it is stored with the account at the CA.
 	# An alias, not the owner's personal address, and not a value anyone has to redact.
 	email {$KALKI_TLS_EMAIL}
-
-	# Redirect management off. Caddy's default would open an :80 listener purely to answer
-	# 308s, which is the second public socket, and it would also try HTTP-01 for cert
-	# issuance. This origin is https by construction, not by redirect.
-	auto_https disable_redirects
 
 	log {
 		# Access log to stderr, i.e. into the 10 MB x 3 json-file cap set in
@@ -39,46 +36,64 @@
 	}
 
 	servers {
-		read_header_timeout 10s
-		# Zero means no ceiling, and it must be zero here: an SSE stream with heartbeats
-		# 15 s apart and a multi-minute leads/export both look "idle" to a write timeout and
-		# get cut mid-response. A truncated CSV the operator re-runs is a second full scan
-		# of osint_entities on a box at 29.3% cpu stall.
-		write_timeout 0s
-		read_timeout 0s
-		# 60 s, not the 5 m default: the console holds one stream per tab, and dead tabs
-		# squatting keep-alives are file descriptors and goroutines on the 64 MB cap.
-		idle_timeout 60s
+		# Caddy 2 syntax: the timeouts live under a nested `timeouts` block. The flat names
+		# (read_header_timeout, write_timeout, read_timeout, idle_timeout) are Caddy 1 and the
+		# adapter rejects the whole config — which is how caddy crash-looped before the first cert.
+		timeouts {
+			read_header 10s
+			# Zero means no ceiling, and it must be zero here: an SSE stream with heartbeats
+			# 15 s apart and a multi-minute leads/export both look "idle" to a write timeout and
+			# get cut mid-response. A truncated CSV the operator re-runs is a second full scan
+			# of osint_entities on a box at 29.3% cpu stall.
+			write 0s
+			read_body 0s
+			# 60 s, not the 5 m default: the console holds one stream per tab, and dead tabs
+			# squatting keep-alives are file descriptors and goroutines on the 64 MB cap.
+			idle 60s
+		}
 	}
 }
 
-# The site key is host+port, and the port is 443: this is the only site block, and the only socket
-# the container publishes. Caddy still manages an internal :80 redirect server, but it is unreachable
-# from outside because the port is not mapped — which is exactly why the challenge here is ALPN.
-# The key carries the hostname because that is what Caddy manages the certificate for — a
-# bare `:443` key leaves the cert name to a `tls` argument, and a single non-email argument
-# there is parsed as an ACME account, not a domain, so you get "no certificate for this SNI"
-# and an error that reads like a token problem.
+# ── the challenge socket ────────────────────────────────────────────────────
+# This is the whole :80 surface: one directory, one path, no proxy. acme.sh drops the token
+# file into ./acme-webroot on the host, which compose mounts read-only at /srv/acme, and the CA
+# fetches it here. Everything else on :80 is a 404 — no redirect, so nothing on this box can
+# bounce a validator back into a socket that is still waiting for its certificate.
+# Caddy does NOT manage a certificate for this site (port 80 is not a TLS port), and the
+# automatic :80 redirect server is suppressed for this host because this block claims it.
+{$KALKI_API_HOST}:80 {
+	root * /srv/acme
+
+	@challenge path /.well-known/acme-challenge/*
+	handle @challenge {
+		file_server
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+# The site key is host+port, and the port is 443: this is the only site block that serves the
+# product, and the only socket a client talks to. The key carries the hostname because that is
+# what the certificate is for — a bare `:443` key leaves the cert name to a `tls` argument, and
+# a single non-email argument there is parsed as an ACME account, not a domain, so you get
+# "no certificate for this SNI" and an error that reads like a token problem.
 #
 # This assumes the domain resolves directly to this host (DNS-only, no proxy in front). If a
 # CDN/proxy is ever put here, the peer Caddy sees becomes the proxy's address, every client
 # collapses into a handful of IPs, and the per-IP limiter stops working. That switch needs
 # trusted_proxies and the real client-IP header handled here — it is not this file, and it is not silent.
 {$KALKI_API_HOST}:443 {
-	# ACME with no DNS provider at all: the global `email` above registers the account, and Caddy
-	# orders TLS-ALPN-01 over the :443 this block already binds. Nothing else is required — the
-	# hostname must simply resolve to this box, which every registrar does for free.
+	# ACME with no DNS provider at all: the global `email` above registers the account and Caddy
+	# solves HTTP-01 over its own :80, which the host nginx exposes for one path only.
 	#
 	# This used to be `dns cloudflare` (DNS-01), which bought wildcards and no :80 dependency. It
 	# also required an account the operator does not have, so it is gone: a required variable nobody
 	# can fill is not a security posture, it is a boot failure. If a wildcard is ever genuinely
 	# needed, that is the one case for a DNS-01 provider — added here as a deliberate edit, with the
 	# token on the caddy service, never as a silent default.
-	tls {
-		# `issuer acme` is explicit rather than inherited: the default is already Let's Encrypt, and
-		# naming it keeps a future `ca` override from being mistaken for a typo.
-		issuer acme
-	}
+	tls /certs/fullchain.pem /certs/privkey.pem
 
 	# ── inbound header hygiene, before anything reads a request ────────────────
 	# Strip every forwarding claim the client could have typed, then let reverse_proxy set
@@ -147,15 +162,16 @@
 		# is a map for the person probing it.
 		respond 403
 	}
-	# /.well-known/acme-challenge is denied because no HTTP challenge is in use: TLS-ALPN-01 is proved
-	# at the TLS layer (ALPN `acme-tls/1`), before this matcher ever runs, so blocking the path costs
-	# nothing and a path that responds is a path someone will keep probing. If :80 + HTTP-01 is ever
-	# switched on, THIS line has to go with it — the challenge answers on that exact path.
+	# /.well-known/acme-challenge stays denied HERE because this block is :443 and the challenge is
+	# answered by Caddy's own :80 server, which the host nginx exposes for that one path. Keeping
+	# the deny on the public socket means a prober gets a 403 from the wrong protocol, and the
+	# CA's validator — which only ever talks to :80 for HTTP-01 — is unaffected.
 
 	# ── the live dashboard: SSE ──────────────────────────────────────────────
-	# GET /api/v1/stream (CONTRACT §4/§5): text/event-stream, heartbeat comment every 15 s,
-	# events new_consumer / job_update / session_alert / tap_request.
-	@api_stream path /api/v1/stream
+	# GET /api/v1/stream and /api/v1/stream/map (CONTRACT §4/§5): text/event-stream,
+	# heartbeat comment every 15 s, events new_consumer / job_update / session_alert /
+	# tap_request / signal_dot.
+	@api_stream path /api/v1/stream /api/v1/stream/map
 	handle @api_stream {
 		# no-transform: a middlebox or an "optimising" upstream that re-encodes the stream is
 		# the same stall wearing a different hat.
@@ -218,7 +234,8 @@
 	handle @presenton {
 		# The URI sent to sablier carries the original target so it can key its group state;
 		# the group itself is a header, and it must match sablier's backend map exactly.
-		forward_auth http://sablier:10000 /auth?target=https://{http.request.host}{http.request.uri} {
+		forward_auth http://sablier:10000 {
+			uri /auth?target=https://{http.request.host}{http.request.uri}
 			header_up X-Sablier-Group-Name presenton
 			# Single-instance group, so the upstream address is static and we do not need
 			# Sablier's response header to tell us where to route. Two instances would need
@@ -242,7 +259,8 @@
 	# here: it carries a live authenticated session for a real platform account.
 	@vnc path /vnc/*
 	handle @vnc {
-		forward_auth http://sablier:10000 /auth?target=https://{http.request.host}{http.request.uri} {
+		forward_auth http://sablier:10000 {
+			uri /auth?target=https://{http.request.host}{http.request.uri}
 			header_up X-Sablier-Group-Name novnc-login
 			copy_headers X-Sablier-Upgrade
 		}

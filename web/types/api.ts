@@ -453,6 +453,8 @@ export interface KalkiStreamEvent<N extends StreamEventName = StreamEventName> {
 }
 
 
+export type ContactTier = 'DUAL_GOLD' | 'SINGLE_READY' | 'HANDLE_ONLY';
+
 export interface MapSignal {
   signal_id: string;
   entity_id: string;
@@ -477,6 +479,10 @@ export interface MapSignal {
   rating_stars: number | null;
   job_title: string | null;
   salary_band: string | null;
+  contact_tier?: ContactTier;
+  email_ready?: boolean;
+  wa_ready?: boolean;
+  contact_badge?: string | null;
 }
 
 export interface MapSignalsPayload {
@@ -485,4 +491,5 @@ export interface MapSignalsPayload {
   hours: number;
   generated_at: number;
   note: string;
+  strict_both?: boolean;
 }
