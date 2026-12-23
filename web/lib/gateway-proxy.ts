@@ -9,9 +9,14 @@
  * `SameSite=Strict`. A cross-origin base URL authenticates the login response and then drops
  * the cookie on every following request, which reads as "it logs me in and then nothing works".
  */
-const ORIGIN = (
-  process.env.KALKI_API_PROXY_ORIGIN ?? 'https://api.kalki-intelligence.in'
-).replace(/\/+$/, '');
+// A trycloudflare quick tunnel is ephemeral: it dies on the next reboot and the
+// name is immediately reusable by a stranger. A stale value here is exactly what
+// broke sign-in, so an ephemeral origin is never trusted in production.
+const CONFIGURED_ORIGIN = (process.env.KALKI_API_PROXY_ORIGIN ?? '').replace(/\/+$/, '');
+const ORIGIN =
+  CONFIGURED_ORIGIN && !/\.trycloudflare\.com$/i.test(CONFIGURED_ORIGIN)
+    ? CONFIGURED_ORIGIN
+    : 'https://api.kalki-intelligence.in';
 
 /** Hop-by-hop headers, plus the two fetch re-frames on its own. */
 const STRIP_REQUEST = new Set([
