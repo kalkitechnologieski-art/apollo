@@ -40,11 +40,12 @@ from app.deps import (PROFILE_ADMIN, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ,
                      require_control_role, require_roles, request_ip)
 from app.schemas.org import (ApproveRequest, BrandOut, BrandPut, CredentialOut, CredentialPost,
                              ImpersonateOut, ImpersonateRequest, InviteOut, InvitePage, InvitePost,
-                             InviteRowOut, MemberOut, OrgOut, OrgRequestOut, SettingsOut, SettingsPut,
+                             InviteRowOut, MemberOut, OrgOut, OrgRequestOut, PlanOut, PlansPage, SettingsOut, SettingsPut,
                              SuspendRequest)
 
 orgs_router = APIRouter(prefix="/orgs", tags=["platform"])
 org_router = APIRouter(prefix="/org", tags=["org"])
+plans_router = APIRouter(tags=["platform"])
 
 #: `chk_org_requests_status` (001-control.sql:329) — the queue filter cannot name a state the row
 #: cannot hold, or a typo in a query string reads as "the queue is empty".
@@ -61,6 +62,13 @@ async def list_orgs(request: Request, principal: Any = Depends(require_control_r
     """The whole fleet. `members` counts *active* memberships, so a revoked seat is not sold twice."""
     rows = await request.app.state.svc.control.list_orgs()
     return [_org(r) for r in rows]
+
+
+@plans_router.get("/plans", response_model=PlansPage, openapi_extra=profile(PROFILE_ADMIN))
+async def list_plans(request: Request, principal: Any = Depends(require_control_role())) -> PlansPage:
+    """The plan catalogue the admin console offers when approving an organisation."""
+    rows = await request.app.state.svc.control.list_plans()
+    return PlansPage(items=[_plan(r) for r in rows], total=len(rows))
 
 
 @orgs_router.get("/requests", response_model=list[OrgRequestOut], openapi_extra=profile(PROFILE_ADMIN))
@@ -402,6 +410,14 @@ def _org8(principal: Any) -> str:
     if not org8:
         raise ApiError(403, ErrorCode.NO_ACTIVE_ORG, "No tenant is active for this session.")
     return org8
+
+
+def _plan(row: dict[str, Any]) -> PlanOut:
+    return PlanOut(plan_id=str(row.get("code", ""))[:48], name=str(row.get("name", ""))[:120],
+                   seats=int(row.get("seat_cap") or 0),
+                   daily_cold_email_cap=int(row.get("cold_email_daily_cap") or 0),
+                   daily_whatsapp_cap=int(row.get("whatsapp_daily_cap") or 0),
+                   retention_days=int(row.get("retention_days") or 0))
 
 
 def _org(row: dict[str, Any]) -> OrgOut:

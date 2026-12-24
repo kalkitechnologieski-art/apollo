@@ -196,6 +196,7 @@ GET    /signals/feed                 the collected-signal feed; §5 has the rule
 GET    /org/invites                  the invite list behind the console's People tab; §5 names only the POST
 GET    /enrich/jobs                  the console's enrichment queue; §5 has the two POSTs but no read
 GET    /ops/counters                 the console's daily funnel; /ops/health reports state, not counts
+GET    /plans                        the plan catalogue the admin console offers on approval
 ```
 
 ## 6. Data inventory

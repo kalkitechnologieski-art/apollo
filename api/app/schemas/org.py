@@ -145,3 +145,22 @@ class InviteRowOut(Strict):
 
 class InvitePage(Strict):
     items: list[InviteRowOut]
+
+
+class PlanOut(Strict):
+    """One row of GET /plans. `plan_id` is the plan `code`: it is what the approve
+    payload sends and what `plan_for_code` resolves, so the console never has to
+    translate between the dropdown value and the approval body."""
+
+    plan_id: str
+    name: str
+    seats: int = 0
+    daily_cold_email_cap: int = 0
+    daily_whatsapp_cap: int = 0
+    retention_days: int = 0
+    price_paise: int | None = None
+
+
+class PlansPage(Strict):
+    items: list[PlanOut]
+    total: int = 0

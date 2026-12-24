@@ -189,6 +189,7 @@ ROUTERS: tuple[tuple[APIRouter, str], ...] = (
     (jobs.router, "jobs"),
     (ops.router, "ops"),
     (org.orgs_router, "platform orgs"),
+    (org.plans_router, "platform plans"),
     (org.org_router, "org admin"),
     (industry.router, "industry signals"),
     (connect.router, "connect"),
