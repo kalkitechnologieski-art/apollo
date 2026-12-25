@@ -6,9 +6,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  Activity,
   Building2,
   Command,
   GaugeCircle,
+  Inbox,
   LayoutGrid,
   LogOut,
   Map as MapIcon,
@@ -17,6 +19,7 @@ import {
   PanelLeftOpen,
   Radio,
   RefreshCcwDot,
+  Send,
   Settings as SettingsIcon,
   ShieldCheck,
   Sigma,
@@ -68,6 +71,8 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: '/competitors', label: 'Competitors', icon: Swords, capability: 'lead.read' },
       { href: '/lists', label: 'Lists and views', icon: Tag, capability: 'lead.read' },
+      { href: '/outreach', label: 'Outreach', icon: Send, capability: 'lead.read' },
+      { href: '/inbox', label: 'Inbox', icon: Inbox, capability: 'lead.read' },
       { href: '/taps', label: 'Approvals', icon: ShieldCheck, capability: 'tap.read' },
     ],
   },
@@ -77,6 +82,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/sessions', label: 'Collection sessions', icon: Sigma, capability: 'browser.control' },
       { href: '/crm-sync', label: 'CRM sync', icon: RefreshCcwDot, capability: 'crm.sync' },
       { href: '/workflows', label: 'Workflows', icon: Workflow, capability: 'ops.read' },
+      { href: '/ops', label: 'Ops & Proxy', icon: Activity, capability: 'ops.read' },
     ],
   },
   {
