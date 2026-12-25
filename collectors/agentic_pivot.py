@@ -285,18 +285,31 @@ def build_pivot_queries(seed: SignalSeed, max_queries: int = 4) -> list[str]:
 
 
 _JUNK_HOST_MARKERS: Final[tuple[str, ...]] = (
-    "crazygames.com", "baidu.com", "wallpapersafari.com", "freepik.com",
-    "superuser.com", "stackoverflow.com", "pinterest.", "shutterstock.com",
-    "istockphoto.com", "fnacspectacles.com", "infolocale.fr", "lecomedyclub.com",
-    "fandom.com", "reddit.com/r/gaming", "zhidao.", "bilibili.com", "weibo.com",
-    "163.com", "qq.com", "sohu.com", "taobao.com",
+    "crazygames.com", "baidu.com", "wallpapersafari.com", "hdwallpapers.in",
+    "freepik.com", "gettyimages.", "shutterstock.com", "istockphoto.com",
+    "pinterest.", "superuser.com", "stackoverflow.com", "fandom.com",
+    "fnacspectacles.com", "infolocale.fr", "lecomedyclub.com", "offi.fr",
+    "novaskin.me", "music.amazon.", "reddit.com/r/gaming", "zhidao.",
+    "bilibili.com", "weibo.com", "163.com", "qq.com", "sohu.com", "taobao.com",
+    "google.com/maps/search", "google.com/maps/about", "google.com/maps/dir",
+    "maps.google.com/maps/search", "maps.google.com/maps/dir",
+    "simplyhired.", "networthguru.in", "shodhgangotri.inflibnet.ac.in",
+)
+
+_FOREIGN_TLD_RE: Final[re.Pattern[str]] = re.compile(
+    r"^https?://[^/]+\.(?:fr|pl|pk|ru|cn|jp|de|br|it|es|nl|se|no|fi|cz|ro|hu|vn|th|id|kr|tw)(?:/|$)",
+    re.IGNORECASE,
 )
 
 
 def is_junk_url(url: str) -> bool:
-    """Return True for gaming, wallpaper, CJK Q&A, and unrelated aggregator domains."""
+    """Return True for gaming, wallpaper, stock-media, CJK Q&A, generic maps shells, and unrelated foreign sites."""
     low = (url or "").strip().lower()
-    return any(marker in low for marker in _JUNK_HOST_MARKERS)
+    if not low:
+        return True
+    if any(marker in low for marker in _JUNK_HOST_MARKERS):
+        return True
+    return bool(_FOREIGN_TLD_RE.match(low))
 
 
 def query_searxng(

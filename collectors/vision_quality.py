@@ -52,7 +52,7 @@ class FaceDetectionResult:
     face_area_ratio: float
     has_real_face: bool
     quality_ok: bool
-    engine: Literal["cv2_haar", "unavailable", "error"]
+    engine: Literal["cv2_yunet", "cv2_haar", "unavailable", "error"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,8 +204,9 @@ def detect_faces(
     *,
     min_face_area_ratio: float = 0.03,
     min_neighbors: int = 5,
+    score_threshold: float = 0.70,
 ) -> FaceDetectionResult:
-    """Detect real human faces in an avatar or profile image (fail-soft without cv2)."""
+    """Detect real human faces via OpenCV YuNet ONNX (v5+) or Haar cascade (v4)."""
     if not image_path or not os.path.isfile(image_path):
         return FaceDetectionResult(0, None, 0.0, False, False, "error")
     try:
@@ -214,12 +215,53 @@ def detect_faces(
         return FaceDetectionResult(0, None, 0.0, False, False, "unavailable")
 
     try:
+        # 1. Prefer OpenCV YuNet (FaceDetectorYN, ~230 KB ONNX, far higher accuracy than Haar).
+        yunet_candidates = (
+            os.environ.get("KALKI_YUNET_MODEL", ""),
+            "/opt/kalki/geodata/face_detection_yunet_2023mar.onnx",
+        )
+        yunet_path = next((p for p in yunet_candidates if p and os.path.isfile(p)), "")
+        if hasattr(cv2, "FaceDetectorYN") and yunet_path:
+            color = cv2.imread(image_path)
+            if color is None or color.size == 0:
+                return FaceDetectionResult(0, None, 0.0, False, False, "error")
+            h, w = color.shape[:2]
+            det = cv2.FaceDetectorYN.create(yunet_path, "", (w, h), score_threshold=score_threshold)
+            _, faces = det.detect(color)
+            if faces is None or len(faces) == 0:
+                return FaceDetectionResult(0, None, 0.0, False, False, "cv2_yunet")
+            boxes = [(int(f[0]), int(f[1]), int(f[2]), int(f[3])) for f in faces]
+            primary = max(boxes, key=lambda b: b[2] * b[3])
+            area_ratio = (primary[2] * primary[3]) / float(w * h)
+            quality = assess_image_quality(image_path)
+            quality_ok = bool(quality.ok) if quality is not None else True
+            return FaceDetectionResult(
+                face_count=len(boxes),
+                primary_box=primary,
+                face_area_ratio=round(area_ratio, 4),
+                has_real_face=area_ratio >= min_face_area_ratio,
+                quality_ok=quality_ok and area_ratio >= min_face_area_ratio,
+                engine="cv2_yunet",
+            )
+
+        # 2. Fallback to Haar Cascade on OpenCV 4.x.
+        if not hasattr(cv2, "CascadeClassifier"):
+            return FaceDetectionResult(0, None, 0.0, False, False, "unavailable")
         img = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
         if img is None or img.size == 0:
             return FaceDetectionResult(0, None, 0.0, False, False, "error")
         h, w = img.shape[:2]
-        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        cascade_candidates = (
+            os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"),
+            "/opt/kalki/geodata/haarcascade_frontalface_default.xml",
+            "/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml",
+        )
+        cascade_path = next((p for p in cascade_candidates if os.path.isfile(p)), "")
+        if not cascade_path:
+            return FaceDetectionResult(0, None, 0.0, False, False, "unavailable")
         detector = cv2.CascadeClassifier(cascade_path)
+        if detector.empty():
+            return FaceDetectionResult(0, None, 0.0, False, False, "error")
         faces = detector.detectMultiScale(
             img,
             scaleFactor=1.1,
@@ -229,7 +271,6 @@ def detect_faces(
         if len(faces) == 0:
             return FaceDetectionResult(0, None, 0.0, False, False, "cv2_haar")
 
-        # Pick the largest detected face.
         boxes = [(int(x), int(y), int(bw), int(bh)) for (x, y, bw, bh) in faces]
         primary = max(boxes, key=lambda b: b[2] * b[3])
         area_ratio = (primary[2] * primary[3]) / float(w * h)

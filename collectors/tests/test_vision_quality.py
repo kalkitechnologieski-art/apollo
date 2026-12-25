@@ -92,4 +92,4 @@ def test_detect_faces_fails_soft_without_crashing(tmp_path: Path) -> None:
     img = tmp_path / "avatar.png"
     _make_detailed_avatar(img)
     res = detect_faces(str(img))
-    assert res.engine in ("cv2_haar", "unavailable", "error")
+    assert res.engine in ("cv2_yunet", "cv2_haar", "unavailable", "error")

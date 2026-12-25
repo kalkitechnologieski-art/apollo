@@ -162,10 +162,16 @@ def run_batch(
               AND enrichment_stage = 0
               AND website IS NOT NULL AND website <> ''
               AND source_platform IN ('gbp', 'other')
-            ORDER BY (source_platform = 'gbp') DESC, last_seen_at DESC
+              AND website NOT LIKE '%%maps.google.com/%%'
+              AND website NOT LIKE '%%google.com/maps%%'
+            ORDER BY
+              (website LIKE '%%.in/%%' OR website LIKE '%%.in' OR website LIKE '%%.co.in%%') DESC,
+              (LOWER(name) REGEXP 'vastu|astro|jyotish|pandit|clinic|hospital|dental|builder|realty|property|jewel|saas|startup|tech|software|agency|founder|indore|bhopal|pune|mumbai|delhi|bangalore|bengaluru|jaipur|patna|kolkata|hyderabad|chennai|ahmedabad|surat|lucknow') DESC,
+              (source_platform = 'gbp') DESC,
+              last_seen_at DESC
             LIMIT %s
             """,
-            (limit * 4,),
+            (limit * 5,),
         )
         candidates = [r for r in cur.fetchall() if _should_crawl_site(str(r.get("website") or ""))][:limit]
 
