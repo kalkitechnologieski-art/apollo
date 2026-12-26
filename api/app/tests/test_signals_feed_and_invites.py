@@ -266,6 +266,12 @@ def test_invites_are_founder_or_operator_reads_only(h: Harness) -> None:
     # platform_admin is a control role, not tenant authority: without an impersonation seat the
     # session has no tenant role and the guarded read refuses it.
     assert h.call("GET", "/api/v1/org/invites", h.platform).status_code == 403
+    # Scoped exception: inside the platform org itself (is_platform_flag) the admin is the
+    # home-org founder-equivalent ? one membership row serves both planes there. Customer
+    # orgs (flag unset) stay refused, as asserted above.
+    h.control.orgs[derive_org8(ORG_A)]["is_platform_flag"] = 1
+    platform_home = h.login(USER_PLATFORM, ORG_A, None)
+    assert h.call("GET", "/api/v1/org/invites", platform_home).status_code == 200
 
 
 def test_both_reads_need_a_session(h: Harness) -> None:

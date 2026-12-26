@@ -76,7 +76,10 @@ def require_roles(*roles: str) -> Callable[..., Any]:
     """`Depends(require_roles("founder", "operator"))`.
 
     Effective role comes from the session row, so an impersonating platform_admin is held to the
-    role the impersonation grant recorded — the admin role is never a tenant bypass.
+    role the impersonation grant recorded. The one scoped exception is the platform
+    organisation itself (``is_platform_flag``): one membership row serves both planes there,
+    so the platform admin is admitted to founder/operator guards inside that org only,
+    never in a customer org, where an impersonation seat is required. Original rule: — the admin role is never a tenant bypass.
 
     A closure and not the callable class it was written as: FastAPI builds the sub-dependant from
     `instance.__call__`, and a *bound method has no `__globals__`*, so under this module's
@@ -88,13 +91,19 @@ def require_roles(*roles: str) -> Callable[..., Any]:
     allowed = frozenset(roles)
 
     async def guard(request: Request, principal: Any = Depends(identity)) -> Any:
-        is_home_admin = (
-            (principal.role == "platform_admin" or getattr(principal, "is_platform_admin", False))
-            and not getattr(principal, "is_impersonation", False)
-            and bool(getattr(principal, "org_id", None))
-            and bool(allowed & {"founder", "operator"})
-        )
-        if principal.role not in allowed and not is_home_admin:
+        role_ok = principal.role in allowed
+        if not role_ok and bool(allowed & {"founder", "operator"}):
+            _org = getattr(principal, "org", None) or {}
+            if (
+                (principal.role == "platform_admin"
+                 or getattr(principal, "control_role", None) == "platform_admin"
+                 or getattr(principal, "is_platform_admin", False))
+                and not getattr(principal, "is_impersonation", False)
+                and isinstance(_org, dict)
+                and _org.get("is_platform_flag")
+            ):
+                role_ok = True
+        if not role_ok:
             raise ApiError(403, ErrorCode.FORBIDDEN, "Your role in this organisation cannot perform this action.")
         if principal.mfa_pending:
             raise ApiError(403, ErrorCode.MFA_REQUIRED, "Multi-factor enrolment is required for this role.")
