@@ -292,34 +292,65 @@
   }
 }
 
-/* ---- Signal Map: live blinking dots (blueprint §3, capped at 50 markers) ---- */
+/* ---- Signal Map: industry-grade multi-ring sonar animations (≤50 live DOM markers) ---- */
 @keyframes kalki-dot-ping {
-  0% { transform: scale(0.55); opacity: 0.85; }
-  70% { transform: scale(2.8); opacity: 0; }
-  100% { transform: scale(2.8); opacity: 0; }
+  0% { transform: scale(0.5); opacity: 0.9; }
+  75% { transform: scale(3.0); opacity: 0; }
+  100% { transform: scale(3.0); opacity: 0; }
+}
+@keyframes kalki-dot-ping-slow {
+  0% { transform: scale(0.6); opacity: 0.55; }
+  100% { transform: scale(2.2); opacity: 0; }
 }
 @keyframes kalki-dot-drop {
-  from { transform: scale(0.2); opacity: 0; }
-  to { transform: scale(1); opacity: 1; }
+  0% { transform: scale(0.15); opacity: 0; }
+  65% { transform: scale(1.22); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes kalki-radar-sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 @keyframes kk-sheet-up {
   from { transform: translateY(12px); opacity: 0.6; }
   to { transform: translateY(0); opacity: 1; }
 }
+.kk-map-frame {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgb(229 184 75 / 0.14), 0 24px 60px -24px rgb(0 0 0 / 0.85);
+}
+.kk-radar-sweep {
+  position: absolute;
+  inset: -45%;
+  background: conic-gradient(from 0deg, transparent 0deg, transparent 322deg, rgb(229 184 75 / 0.08) 354deg, rgb(229 184 75 / 0.22) 360deg);
+  animation: kalki-radar-sweep 9s linear infinite;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+.kk-map-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, transparent 58%, rgb(2 4 10 / 0.62) 100%);
+  pointer-events: none;
+}
 .kk-live-dot {
   position: relative;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   padding: 0;
   border-radius: 9999px;
-  background: var(--color-gold-500);
-  color: var(--color-gold-500);
+  background: #e5b84b;
+  color: #e5b84b;
   border: 2px solid var(--color-obsidian-950);
   cursor: pointer;
-  box-shadow: 0 0 10px rgb(199 172 107 / 0.55);
+  box-shadow: 0 0 14px rgb(229 184 75 / 0.72), 0 0 2px #fff;
   touch-action: manipulation;
+  transition: transform 160ms var(--ease-kalki);
 }
-/* 44px invisible hit area: the visual dot stays small, the finger target does not. */
+.kk-live-dot:hover { transform: scale(1.25); z-index: 20; }
+/* 44px invisible hit area: the visual dot stays crisp, the finger target stays accessible. */
 .kk-live-dot::before {
   content: '';
   position: absolute;
@@ -332,17 +363,35 @@
   inset: -7px;
   border-radius: 9999px;
   border: 2px solid currentColor;
-  animation: kalki-dot-ping 1.8s ease-out infinite;
+  animation: kalki-dot-ping 1.65s cubic-bezier(0.16, 1, 0.3, 1) infinite;
   pointer-events: none;
 }
-.kk-live-dot--enter { animation: kalki-dot-drop 420ms var(--ease-kalki); }
+.kk-live-dot--dual-gold {
+  width: 18px;
+  height: 18px;
+  background: radial-gradient(circle at 35% 35%, #fff6d1 0%, #e5b84b 55%, #b5841d 100%);
+  color: #e5b84b;
+  border: 2px solid #fff3c4;
+  box-shadow: 0 0 18px rgb(229 184 75 / 0.9), 0 0 36px rgb(229 184 75 / 0.35);
+}
+.kk-live-dot--dual-gold::after {
+  inset: -10px;
+  border-width: 2px;
+  animation-duration: 1.45s;
+}
+.kk-live-dot--enter { animation: kalki-dot-drop 460ms var(--ease-kalki); }
 .kk-live-dot--approx { border-style: dashed; border-color: var(--color-verdict-warn); }
-.kk-live-review { background: var(--color-verdict-no); color: var(--color-verdict-no); box-shadow: 0 0 10px rgb(224 106 90 / 0.6); }
-.kk-live-hiring { background: #3fa9a4; color: #3fa9a4; border-radius: 4px; box-shadow: 0 0 10px rgb(63 169 164 / 0.6); }
+.kk-live-review { background: #ef4444; color: #ef4444; box-shadow: 0 0 14px rgb(239 68 68 / 0.78); }
+.kk-live-hiring { background: #38bdf8; color: #38bdf8; border-radius: 4px; box-shadow: 0 0 14px rgb(56 189 248 / 0.75); }
 .kk-live-hiring::after { border-radius: 4px; }
+.kk-live-vastu { background: #14b8a6; color: #14b8a6; box-shadow: 0 0 14px rgb(20 184 166 / 0.78); }
+.kk-pulse-sonar::after { animation: kalki-dot-ping 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+.kk-pulse-pulse::after { animation: kalki-dot-ping-slow 2.8s ease-out infinite; }
+.kk-pulse-static::after { animation: none; opacity: 0.25; transform: scale(1.1); }
 @media (prefers-reduced-motion: reduce) {
   .kk-live-dot::after,
-  .kk-live-dot--enter { animation: none; }
+  .kk-live-dot--enter,
+  .kk-radar-sweep { animation: none; }
 }
 
 /* Map floating controls: 44px touch targets over the canvas. */
@@ -352,43 +401,50 @@
   width: 44px;
   height: 44px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-obsidian-600);
-  background: rgb(2 4 10 / 0.84);
+  border: 1px solid rgb(245 247 250 / 0.14);
+  background: rgb(2 4 10 / 0.86);
   color: var(--color-parchment-dim);
-  backdrop-filter: blur(8px);
-  transition: border-color 160ms var(--ease-kalki), color 160ms var(--ease-kalki);
+  backdrop-filter: blur(10px);
+  transition: border-color 160ms var(--ease-kalki), color 160ms var(--ease-kalki), background 160ms var(--ease-kalki);
 }
-.kk-map-control:hover { border-color: var(--color-silver-500); color: var(--color-parchment); }
+.kk-map-control:hover { border-color: rgb(229 184 75 / 0.7); color: #f6e2a1; background: rgb(12 18 36 / 0.92); }
 .kk-map-control:focus-visible { outline: 2px solid var(--color-silver-300); outline-offset: 2px; }
 
 /* Popup card painted by MapLibre (content itself is escaped in lib/map-signals.ts). */
 .kk-popup .maplibregl-popup-content {
-  background: var(--color-obsidian-900);
+  background: linear-gradient(180deg, rgb(12 18 36 / 0.97), rgb(6 10 22 / 0.98));
   color: var(--color-parchment);
-  border: 1px solid var(--color-obsidian-600);
+  border: 1px solid rgb(229 184 75 / 0.28);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-pop);
+  box-shadow: 0 20px 50px -12px rgb(0 0 0 / 0.9);
   padding: 0;
+  backdrop-filter: blur(12px);
 }
 .kk-popup .maplibregl-popup-close-button { color: var(--color-muted); font-size: 18px; padding: 4px 8px; }
 .kk-popup .maplibregl-popup-tip { border-color: transparent; }
 .kk-popup .maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
 .kk-popup .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
-.kk-popup .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip { border-top-color: var(--color-obsidian-900); }
+.kk-popup .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip { border-top-color: rgb(6 10 22 / 0.98); }
 .kk-popup .maplibregl-popup-anchor-top .maplibregl-popup-tip,
 .kk-popup .maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
-.kk-popup .maplibregl-popup-anchor-top-right .maplibregl-popup-tip { border-bottom-color: var(--color-obsidian-900); }
-.kk-popup .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--color-obsidian-900); }
-.kk-popup .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--color-obsidian-900); }
-.kk-popup-card { display: flex; flex-direction: column; gap: 3px; padding: 12px; }
+.kk-popup .maplibregl-popup-anchor-top-right .maplibregl-popup-tip { border-bottom-color: rgb(12 18 36 / 0.97); }
+.kk-popup .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: rgb(12 18 36 / 0.97); }
+.kk-popup .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: rgb(12 18 36 / 0.97); }
+.kk-popup-card { display: flex; flex-direction: column; gap: 4px; padding: 13px; }
+.kk-popup-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 2px; }
+.kk-popup-badge { font-size: 9px; font-weight: 700; letter-spacing: 0.06em; padding: 2px 6px; border-radius: 9999px; border: 1px solid transparent; }
+.kk-popup-badge--gold { background: rgb(229 184 75 / 0.16); color: #f6d365; border-color: rgb(229 184 75 / 0.55); }
+.kk-popup-badge--teal { background: rgb(20 184 166 / 0.15); color: #5eead4; border-color: rgb(20 184 166 / 0.45); }
+.kk-popup-badge--hot { background: rgb(239 68 68 / 0.18); color: #fca5a5; border-color: rgb(239 68 68 / 0.55); }
 .kk-popup-kicker { font-size: var(--text-2xs); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--color-gold-300); }
-.kk-popup-title { font-size: var(--text-base); color: var(--color-parchment); }
+.kk-popup-title { font-size: var(--text-base); font-weight: 600; color: var(--color-parchment); }
 .kk-popup-meta { font-size: var(--text-2xs); color: var(--color-muted); }
+.kk-popup-scenario { font-size: var(--text-2xs); color: #7dd3fc; font-weight: 500; }
 .kk-popup-approx { font-size: var(--text-2xs); color: var(--color-verdict-warn); }
-.kk-popup-text { margin-top: 4px; font-size: var(--text-xs); color: var(--color-parchment-dim); }
+.kk-popup-text { margin-top: 3px; font-size: var(--text-xs); color: var(--color-parchment-dim); line-height: 1.4; }
 .kk-popup-summary { font-size: var(--text-2xs); color: var(--color-gold-300); }
-.kk-popup-actions { display: flex; gap: 10px; margin-top: 6px; }
-.kk-popup-link { font-size: var(--text-2xs); color: var(--color-gold-300); text-decoration: underline; text-underline-offset: 2px; }
+.kk-popup-actions { display: flex; gap: 12px; margin-top: 6px; }
+.kk-popup-link { font-size: var(--text-2xs); font-weight: 500; color: #f6d365; text-decoration: underline; text-underline-offset: 2px; }
 
 /* Bottom sheet on small screens. */
 .kk-sheet { animation: kk-sheet-up 220ms var(--ease-kalki); }

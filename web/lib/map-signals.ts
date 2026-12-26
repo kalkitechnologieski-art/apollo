@@ -17,18 +17,28 @@ export interface MapFilters {
   platform: string;
   signalType: SignalTypeFilter;
   minScore: number;
+  strictBoth?: boolean;
 }
 
 export const DEFAULT_MAP_FILTERS: MapFilters = { platform: 'all', signalType: 'all', minScore: 0 };
 
 export function sameFilters(a: MapFilters, b: MapFilters): boolean {
-  return a.platform === b.platform && a.signalType === b.signalType && a.minScore === b.minScore;
+  return (
+    a.platform === b.platform &&
+    a.signalType === b.signalType &&
+    a.minScore === b.minScore &&
+    Boolean(a.strictBoth) === Boolean(b.strictBoth)
+  );
 }
 
-export function matchesFilters(dot: Pick<MapSignal, 'platform' | 'signal_type' | 'score'>, filters: MapFilters): boolean {
+export function matchesFilters(
+  dot: Pick<MapSignal, 'platform' | 'signal_type' | 'score' | 'contact_tier'>,
+  filters: MapFilters,
+): boolean {
   if (filters.platform !== 'all' && dot.platform !== filters.platform) return false;
   if (filters.signalType !== 'all' && dot.signal_type !== filters.signalType) return false;
   if (filters.minScore > 0 && dot.score < filters.minScore) return false;
+  if (filters.strictBoth && dot.contact_tier !== 'DUAL_GOLD') return false;
   return true;
 }
 
@@ -142,12 +152,20 @@ export function signalPopupHtml(dot: MapSignal, position?: PopupPositionInfo): s
   const company = dot.company && dot.company !== title ? `<p class="kk-popup-meta">${escapeHtml(dot.company)}</p>` : '';
   const source = safeHttpUrl(dot.source_url);
   const leadHref = `/leads?open=${encodeURIComponent(dot.entity_id)}`;
-  const typeLabel = SIGNAL_LABEL[dot.signal_type] ?? dot.signal_type;
+  const typeLabel = dot.source_label || SIGNAL_LABEL[dot.signal_type] || dot.signal_type;
+  const badgeHtml = dot.contact_badge
+    ? `<span class="kk-popup-badge ${dot.contact_tier === 'DUAL_GOLD' ? 'kk-popup-badge--gold' : 'kk-popup-badge--teal'}">${escapeHtml(dot.contact_badge)}</span>`
+    : '';
+  const urgHtml = dot.urgency === 'HOT' ? '<span class="kk-popup-badge kk-popup-badge--hot">HOT</span>' : '';
+  const cityLine = [dot.city, dot.state].filter(Boolean).join(', ');
   const location = position?.approximate
     ? `<p class="kk-popup-approx">Approximate · ${escapeHtml(position.label ?? 'city centre')}</p>`
-    : dot.pin_code
-      ? `<p class="kk-popup-meta">PIN ${escapeHtml(dot.pin_code)}</p>`
+    : cityLine || dot.pin_code
+      ? `<p class="kk-popup-meta">${escapeHtml([cityLine, dot.pin_code ? `PIN ${dot.pin_code}` : ''].filter(Boolean).join(' · '))}</p>`
       : '';
+  const scenarioLine = dot.scenario_label
+    ? `<p class="kk-popup-scenario">${escapeHtml(dot.scenario_id ? `${dot.scenario_id} · ` : '')}${escapeHtml(dot.scenario_label)}</p>`
+    : '';
   const signalText = dot.signal_text ? `<p class="kk-popup-text">${escapeHtml(clip(dot.signal_text, 180))}</p>` : '';
   const summary = dot.extracted_summary
     ? `<p class="kk-popup-summary">${escapeHtml(clip(dot.extracted_summary, 120))}</p>`
@@ -158,15 +176,17 @@ export function signalPopupHtml(dot: MapSignal, position?: PopupPositionInfo): s
 
   return [
     '<div class="kk-popup-card">',
-    `<p class="kk-popup-kicker">${escapeHtml(typeLabel)} · ${escapeHtml(dot.platform)} · score ${escapeHtml(dot.score)}</p>`,
+    `<div class="kk-popup-badges">${badgeHtml}${urgHtml}</div>`,
+    `<p class="kk-popup-kicker">${escapeHtml(typeLabel)} · score ${escapeHtml(dot.score)}</p>`,
     `<p class="kk-popup-title">${escapeHtml(title)}</p>`,
     company,
     location,
+    scenarioLine,
     job,
     signalText,
     summary,
     '<p class="kk-popup-actions">',
-    `<a class="kk-popup-link" href="${escapeHtml(leadHref)}">Open lead</a>`,
+    `<a class="kk-popup-link" href="${escapeHtml(leadHref)}">Open dossier</a>`,
     source ? `<a class="kk-popup-link" href="${escapeHtml(source)}" target="_blank" rel="noreferrer noopener">View source</a>` : '',
     '</p>',
     '</div>',

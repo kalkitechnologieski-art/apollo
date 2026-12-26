@@ -502,6 +502,31 @@ export interface MapSignal {
   email_ready?: boolean;
   wa_ready?: boolean;
   contact_badge?: string | null;
+  source_label?: string;
+  scenario_id?: string | null;
+  scenario_label?: string | null;
+  family?: string | null;
+  urgency?: 'HOT' | 'WARM' | 'COLD';
+  pulse_tier?: 'sonar' | 'pulse' | 'static';
+  ai_opener?: string | null;
+  dns_mx?: boolean | null;
+  holehe_hits?: number;
+  carrier?: string | null;
+  identity_score?: number;
+  enrichment_stage?: number;
+}
+
+export interface MapSignalsStats {
+  dual_gold?: number;
+  single_ready?: number;
+  hot?: number;
+  active_15m?: number;
+  comments?: number;
+  reviews?: number;
+  hiring?: number;
+  rera?: number;
+  launches?: number;
+  deep_enriched?: number;
 }
 
 export interface MapSignalsPayload {
@@ -511,4 +536,5 @@ export interface MapSignalsPayload {
   generated_at: number;
   note: string;
   strict_both?: boolean;
+  stats?: MapSignalsStats;
 }

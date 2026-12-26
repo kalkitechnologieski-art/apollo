@@ -257,6 +257,8 @@ class MapSignalOut(Strict):
     phone: str | None = None
     email: str | None = None
     pin_code: str | None = None
+    city: str | None = None
+    state: str | None = None
     lat: float
     lng: float
     score: int = 0
@@ -266,6 +268,7 @@ class MapSignalOut(Strict):
     signal_text: str = ""
     extracted_summary: str = ""
     source_url: str = ""
+    source_label: str = ""
     captured_at: int = 0
     rating_stars: float | None = None
     job_title: str | None = None
@@ -274,6 +277,17 @@ class MapSignalOut(Strict):
     email_ready: bool = False
     wa_ready: bool = False
     contact_badge: str | None = None
+    scenario_id: str | None = None
+    scenario_label: str | None = None
+    family: str | None = None
+    urgency: Literal["HOT", "WARM", "COLD"] = "WARM"
+    pulse_tier: Literal["sonar", "pulse", "static"] = "static"
+    ai_opener: str | None = None
+    dns_mx: bool | None = None
+    holehe_hits: int = 0
+    carrier: str | None = None
+    identity_score: int = 0
+    enrichment_stage: int = 0
 
 
 class MapSignalsOut(Strict):
@@ -282,3 +296,5 @@ class MapSignalsOut(Strict):
     hours: int = 24
     generated_at: int = 0
     note: str = ""
+    strict_both: bool = False
+    stats: dict[str, int] = Field(default_factory=dict)

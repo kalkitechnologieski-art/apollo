@@ -164,6 +164,13 @@ async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | Non
             body["email_ready"] = contact.email_ready
             body["wa_ready"] = contact.wa_ready
             body["contact_badge"] = contact.badge
+            body.setdefault("pulse_tier", "sonar")
+            try:
+                sc = int(body.get("score") or 0)
+            except (TypeError, ValueError):
+                sc = 0
+            body.setdefault("urgency", "HOT" if (sc >= 80 or contact.tier == "DUAL_GOLD") else ("WARM" if sc >= 60 else "COLD"))
+            body.setdefault("source_label", str(body.get("signal_kind") or body.get("signal_type") or "Live Signal").replace("_", " ").title())
             yield f"event: signal_dot\ndata: {json.dumps(body, separators=(',', ':'), default=str)}\n\n"
     finally:
         reader.cancel()
