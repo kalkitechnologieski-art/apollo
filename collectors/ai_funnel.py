@@ -269,24 +269,37 @@ def judge_signal(
         raw_resp = _call_openai_compat(
             "https://api.groq.com/openai/v1",
             os.environ["GROQ_API_KEY"],
-            os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
             prompt,
         )
+        if raw_resp is None:
+            raw_resp = _call_openai_compat(
+                "https://api.groq.com/openai/v1",
+                os.environ["GROQ_API_KEY"],
+                "openai/gpt-oss-20b",
+                prompt,
+            )
         used_provider = "groq_free"
 
     if os.environ.get("GEMINI_API_KEY") and raw_resp is None:
         raw_resp = _call_gemini(
             os.environ["GEMINI_API_KEY"],
-            os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+            os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"),
             prompt,
         )
+        if raw_resp is None:
+            raw_resp = _call_gemini(
+                os.environ["GEMINI_API_KEY"],
+                "gemini-flash-latest",
+                prompt,
+            )
         used_provider = "gemini_free"
 
     if os.environ.get("OPENROUTER_API_KEY") and raw_resp is None:
         raw_resp = _call_openai_compat(
             "https://openrouter.ai/api/v1",
             os.environ["OPENROUTER_API_KEY"],
-            os.environ.get("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"),
+            os.environ.get("OPENROUTER_MODEL", "google/gemma-4-31b-it:free"),
             prompt,
         )
         used_provider = "openrouter_free"
