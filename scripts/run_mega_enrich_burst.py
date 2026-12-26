@@ -187,10 +187,16 @@ def main() -> int:
                 existing_cf["mega_dossier"] = dossier
 
                 new_score = res.final_score if res.entity_role == "consumer" else 0
+                suppression_reason = (
+                    (res.scenario.primary_scenario_id or "ai_scenario_suppressed")
+                    if res.entity_role == "suppressed" and res.scenario
+                    else ("ai_scenario_suppressed" if res.entity_role == "suppressed" else None)
+                )
                 cur.execute(
                     """
                     UPDATE osint_entities
                     SET entity_role = %s,
+                        suppression_reason = CASE WHEN %s = 'suppressed' THEN COALESCE(%s, suppression_reason, 'ai_scenario_suppressed') ELSE suppression_reason END,
                         email = COALESCE(%s, email),
                         phone_e164 = COALESCE(%s, phone_e164),
                         whatsapp_e164 = COALESCE(%s, whatsapp_e164),
@@ -204,6 +210,8 @@ def main() -> int:
                     """,
                     (
                         res.entity_role,
+                        res.entity_role,
+                        suppression_reason,
                         res.email,
                         res.phone_e164,
                         res.wa_e164,
