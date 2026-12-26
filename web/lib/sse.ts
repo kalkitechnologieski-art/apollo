@@ -97,6 +97,10 @@ export class KalkiStream {
     for (const name of DOCUMENTED_EVENTS) {
       this.source.addEventListener(name, (raw: MessageEvent) => this.dispatch(name, raw));
     }
+    this.source.addEventListener('heartbeat', () => {
+      this.lastEventAt = Date.now();
+      if (this.state !== 'open') this.setState('open');
+    });
     this.source.addEventListener('error', () => {
       // EventSource reconnects on its own while the socket is alive; only a closed
       // source needs our backoff, otherwise the header dot flickers for no reason.

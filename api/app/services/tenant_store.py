@@ -62,11 +62,14 @@ MAP_SIGNALS_BASE = (
     "e.name, e.entity_role, e.consumer_score, e.crm_stage, e.espo_lead_id, e.phone, e.phone_e164, "
     "e.whatsapp_e164, e.email, e.company, e.pin_code, e.lat, e.lng "
     "FROM osint_signals s JOIN osint_entities e ON e.org_id = s.org_id AND e.id = s.entity_id "
-    "WHERE s.org_id = %s AND s.collected_at >= %s AND e.lat IS NOT NULL AND e.lng IS NOT NULL "
+    "WHERE s.org_id = %s AND s.collected_at >= %s AND e.entity_role = 'consumer' "
+    "AND e.lat IS NOT NULL AND e.lng IS NOT NULL "
     "AND {contact_guard} "
     "AND (%s IS NULL OR s.platform = %s) AND (%s IS NULL OR s.signal_type = %s) "
     "AND (%s IS NULL OR e.consumer_score >= %s) AND (%s IS NULL OR e.pin_code = %s) "
-    "ORDER BY s.collected_at DESC LIMIT %s"
+    "ORDER BY (CASE WHEN e.email IS NOT NULL AND e.email LIKE '%%_@_%%.__%%' "
+    "AND COALESCE(e.whatsapp_e164, e.phone_e164) IS NOT NULL THEN 0 ELSE 1 END), "
+    "e.consumer_score DESC, s.collected_at DESC LIMIT %s"
 )
 MAP_SIGNALS = MAP_SIGNALS_BASE.format(contact_guard=sql_contactable_clause(strict_both=False, alias="e"))
 MAP_SIGNALS_STRICT = MAP_SIGNALS_BASE.format(contact_guard=sql_contactable_clause(strict_both=True, alias="e"))

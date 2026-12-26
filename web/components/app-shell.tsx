@@ -15,6 +15,7 @@ import {
   LogOut,
   Map as MapIcon,
   Menu,
+  MessageCircle,
   PanelLeftClose,
   PanelLeftOpen,
   Radio,
@@ -69,10 +70,11 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: 'PIPELINE',
     items: [
-      { href: '/competitors', label: 'Competitors', icon: Swords, capability: 'lead.read' },
-      { href: '/lists', label: 'Lists and views', icon: Tag, capability: 'lead.read' },
+      { href: '/whatsapp', label: 'WhatsApp', short: 'WA', icon: MessageCircle, capability: 'lead.read' },
       { href: '/outreach', label: 'Outreach', icon: Send, capability: 'lead.read' },
       { href: '/inbox', label: 'Inbox', icon: Inbox, capability: 'lead.read' },
+      { href: '/competitors', label: 'Competitors', icon: Swords, capability: 'lead.read' },
+      { href: '/lists', label: 'Lists and views', icon: Tag, capability: 'lead.read' },
       { href: '/taps', label: 'Approvals', icon: ShieldCheck, capability: 'tap.read' },
     ],
   },
@@ -94,8 +96,8 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   },
 ];
 
-/** The thumb-zone five: the first five destinations, in sidebar order. */
-const MOBILE_HREFS = ['/', '/leads', '/signals', '/map', '/competitors'] as const;
+/** The thumb-zone five on mobile: quick access to Home, Leads, Map, WhatsApp, and Inbox. */
+const MOBILE_HREFS = ['/', '/leads', '/map', '/whatsapp', '/inbox'] as const;
 
 const SIDEBAR_STORAGE_KEY = 'kalki-sidebar-collapsed';
 

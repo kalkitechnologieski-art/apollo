@@ -31,7 +31,10 @@ DISPOSABLE_DOMAINS: Final[frozenset[str]] = frozenset(
         "fakeinbox.com", "mohmal.com", "emailondeck.com", "mintemail.com",
         "burnermail.io", "mytemp.email", "tempr.email", "mailnesia.com",
         "example.com", "example.org", "example.net", "test.com", "domain.com",
-        "sentry.io", "wixpress.com", "noreply.github.com",
+        "sentry.io", "wixpress.com", "noreply.github.com", "linktr.ee",
+        "5bestincity.com", "justdial.com", "indiamart.com", "sulekha.com",
+        "scroll.in", "indiatoday.in", "ndtv.com", "timesofindia.com",
+        "hindustantimes.com", "thehindu.com", "indianexpress.com", "bellmedia.ca",
     }
 )
 
@@ -41,7 +44,8 @@ _BAD_LOCAL_PARTS: Final[frozenset[str]] = frozenset(
         "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
         "postmaster", "abuse", "privacy", "legal", "dmca", "security",
         "webmaster", "hostmaster", "unsubscribe", "bounce", "user", "name",
-        "email", "yourname", "you", "test", "example",
+        "email", "yourname", "you", "test", "example", "letters", "editor",
+        "editors", "newsroom", "feedback", "press", "media", "grievance",
     }
 )
 
@@ -140,8 +144,13 @@ def verify_email_hygiene(
 
     local, domain = cleaned.rsplit("@", 1)
     suggestion = f"{local}@{_TYPO_DOMAINS[domain]}" if domain in _TYPO_DOMAINS else None
-    is_disposable = domain in DISPOSABLE_DOMAINS
-    is_junk = local in _BAD_LOCAL_PARTS or local.startswith("sentry") or "example" in domain
+    is_disposable = domain in DISPOSABLE_DOMAINS or any(domain.endswith("." + d) for d in DISPOSABLE_DOMAINS)
+    is_junk = (
+        local in _BAD_LOCAL_PARTS
+        or local.startswith("sentry")
+        or "wixpress" in domain
+        or "example" in domain
+    )
     is_role = local in _ROLE_LOCAL_PARTS
 
     if is_disposable:

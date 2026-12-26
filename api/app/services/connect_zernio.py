@@ -118,9 +118,12 @@ class ConnectAdapter:
         return bool(self._api_key)
 
     async def _call(self, method: str, path: str, *, params: dict[str, Any] | None = None,
-                    body: dict[str, Any] | None = None) -> tuple[int, Any]:
+                    body: dict[str, Any] | None = None,
+                    extra_headers: dict[str, str] | None = None) -> tuple[int, Any]:
         url = f"{self._base}{path}"
         headers = {"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"}
+        if extra_headers:
+            headers.update(extra_headers)
         try:
             client = self._client_factory()
             async with client:
@@ -148,8 +151,12 @@ class ConnectAdapter:
         found = await self._find_profile(external_id)
         if found:
             return found
-        status, payload = await self._call("POST", "/profiles",
-                                           body={"name": (name or "Customer")[:120], "externalId": external_id})
+        status, payload = await self._call(
+            "POST",
+            "/profiles",
+            body={"name": (name or "Customer")[:120], "externalId": external_id},
+            extra_headers={"Idempotency-Key": f"kalki-profile-{external_id}"[:120]},
+        )
         if status in (200, 201):
             created = _id_of(payload)
             if created:
