@@ -120,9 +120,18 @@ ATS_BOARDS: tuple[dict, ...] = (
 #: YouTube RSS needs a channel_id per channel. No operator-verified channel-id
 #: seeds are documented yet, so the lane is DISABLED (budget_cap=0) rather
 #: than guessing IDs -- a wrong UC... id silently harvests a stranger's feed.
-YOUTUBE_CHANNEL_IDS: dict[str, tuple[str, ...]] = {niche: () for niche in NICHES}
+# Operator-verified 2026-12-26: channel ids taken from Yandex SERP channel
+# URLs for niche queries, then each RSS feed fetched live (15 entries each).
+# tech_saas/real_estate stay empty until a channel is verified the same way.
+YOUTUBE_CHANNEL_IDS: dict[str, tuple[str, ...]] = {
+    "vastu": ("UCjgVUVIqGlJpG21tWSIwWJA", "UCgzANmgMLMeJwtG7lIiKQWw"),
+    "astrology": ("UCx6odiSMspqoRE_AyCfoluA", "UCOrm0XMUnkU8KQQGZ_-DKZA", "UCBR3uhSnVqwL3dU-8_4y7QQ"),
+    "tech_saas": (),
+    "real_estate": (),
+}
 YOUTUBE_TEMPLATE = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
 MAHARERA_TEMPLATE = "https://www.maharera.maharashtra.gov.in/projects-search-result?page={page}"
+HN_ALGOLIA_TEMPLATE = "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=25&query={q}"
 
 #: Direct fetching of these platforms is deliberately out of scope: their
 #: public web shells are login-walled (collectors/sessions.py classifies such
@@ -181,7 +190,10 @@ SOURCES: tuple[SourceSpec, ...] = (
         template=REDDIT_TEMPLATE,
         parser="lanes.parse_rss_feed",
         notes="Public Atom/RSS of a subreddit hot listing. Subreddits are exactly "
-              "queries.NICHES[niche]['subreddits'] (see REDDIT_SUBREDDITS). No JSON API, no OAuth.",
+              "queries.NICHES[niche]['subreddits'] (see REDDIT_SUBREDDITS). No JSON API, no OAuth. "
+              "Re-verified 2026-12-26 from the VPS: www RSS 404, old.reddit login-redirect "
+              "(403 shell), search.rss 429 -- lane kept honest-empty until a public surface "
+              "works from this IP; reddit signals currently arrive via the harvester crons.",
     ),
     SourceSpec(
         id="telegram_preview",
@@ -217,14 +229,14 @@ SOURCES: tuple[SourceSpec, ...] = (
         platforms=("youtube",),
         niches=ALL_NICHES,
         cadence_s=3600,
-        budget_cap=0,
+        budget_cap=5,
         pacing_s=2.0,
         template=YOUTUBE_TEMPLATE,
         parser="lanes.parse_youtube_rss",
-        enabled=False,
-        notes="DISABLED: no operator-verified channel_id seeds are documented "
-              "(YOUTUBE_CHANNEL_IDS is empty). Add verified UC... ids per niche to "
-              "enable; never invent channel IDs. Parser is implemented and tested.",
+        notes="Public per-channel RSS (feeds/videos.xml?channel_id=UC...). Seeds in "
+              "YOUTUBE_CHANNEL_IDS were operator-verified live 2026-12-26 (Yandex SERP "
+              "channel URLs, then RSS entry counts). Never invent channel IDs; "
+              "add a niche only after the same verification.",
     ),
     SourceSpec(
         id="maharera_listing",
@@ -241,6 +253,20 @@ SOURCES: tuple[SourceSpec, ...] = (
               "Promoter contact PII is never extracted. Listing changes slowly; "
               "daily cadence, pages 1-2 per run.",
     ),
+    SourceSpec(
+        id="hn_algolia",
+        kind="hn_algolia",
+        platforms=("other",),
+        niches=("tech_saas",),
+        cadence_s=21600,
+        budget_cap=3,
+        pacing_s=2.0,
+        template=HN_ALGOLIA_TEMPLATE,
+        parser="lanes.parse_hn_algolia",
+        notes="Hacker News Algolia search_by_date (documented 10k req/h/IP, no key). "
+              "One query per tech_saas niche role; story title/URL/text only. "
+              "6h cadence matches the ATS hiring lane rhythm.",
+    ),
 )
 
 SOURCE_BY_ID: dict[str, SourceSpec] = {s.id: s for s in SOURCES}
@@ -248,7 +274,7 @@ SOURCE_BY_ID: dict[str, SourceSpec] = {s.id: s for s in SOURCES}
 #: Parser names lanes.py implements for the keyless kinds (extension point).
 LANE_PARSERS: frozenset[str] = frozenset(
     {"lanes.parse_rss_feed", "lanes.parse_telegram_preview",
-     "lanes.parse_ats_json", "lanes.parse_youtube_rss", "lanes.parse_maharera_listing"}
+     "lanes.parse_ats_json", "lanes.parse_youtube_rss", "lanes.parse_maharera_listing", "lanes.parse_hn_algolia"}
 )
 
 

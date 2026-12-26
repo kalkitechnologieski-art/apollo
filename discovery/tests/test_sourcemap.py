@@ -80,11 +80,18 @@ class SeedTest(unittest.TestCase):
         self.assertEqual(sm.ats_url("greenhouse", "stripe"),
                          "https://boards-api.greenhouse.io/v1/boards/stripe/jobs")
 
-    def test_youtube_disabled_until_seeded(self):
+    def test_youtube_seeded_and_enabled(self):
+        # Seeds were operator-verified live 2026-12-26 (Yandex SERP + RSS counts);
+        # a niche with no verified channel stays empty rather than invented.
         spec = sm.get_source("youtube_rss")
-        self.assertFalse(spec.enabled)
-        self.assertEqual(spec.budget_cap, 0)
-        self.assertTrue(all(not v for v in sm.YOUTUBE_CHANNEL_IDS.values()))
+        self.assertTrue(spec.enabled)
+        self.assertGreater(spec.budget_cap, 0)
+        self.assertTrue(sm.YOUTUBE_CHANNEL_IDS["vastu"])
+        self.assertTrue(sm.YOUTUBE_CHANNEL_IDS["astrology"])
+        self.assertEqual(sm.YOUTUBE_CHANNEL_IDS["tech_saas"], ())
+        for ids in sm.YOUTUBE_CHANNEL_IDS.values():
+            for cid in ids:
+                self.assertRegex(cid, r"^UC[\w-]{20,}$")
 
     def test_auth_walled_platforms_excluded_from_direct_lanes(self):
         excluded = {e["platform"] for e in sm.AUTH_WALLED_EXCLUDED}

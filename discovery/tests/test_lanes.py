@@ -204,7 +204,7 @@ class PlanTest(unittest.TestCase):
             self.assertLessEqual(n, sm.get_source(sid).budget_cap, sid)
         self.assertEqual(counts["reddit_rss"], 6)
         self.assertEqual(counts["ats_boards"], len(sm.ATS_BOARDS))
-        self.assertEqual(sum(counts.values()), 29)  # GN 12 + reddit 6 + telegram 4 + ats 5 + maharera 2
+        self.assertEqual(sum(counts.values()), 37)  # GN 12 + reddit 6 + telegram 4 + ats 5 + maharera 2 + youtube 5 + hn 3
 
     def test_ats_only_runs_for_tech_saas(self):
         plan = build_plan(("vastu",), ["ats_boards"])
@@ -254,6 +254,33 @@ class MahareraLaneTest(unittest.TestCase):
         recs = lanes.parse_body(req, MAHARERA_HTML, max_items=5)
         self.assertEqual(len(recs), 1)
         self.assertEqual(recs[0]["engine"], "maharera_listing")
+
+
+
+HN_JSON = '''{"hits": [
+  {"objectID": "401", "title": "Show HN: New devtool for indie hackers",
+   "url": "https://example.dev/tool", "story_text": "<p>Built a <b>tool</b></p>",
+   "created_at": "2026-12-24T10:00:00Z"},
+  {"objectID": "402", "title": "Ask HN: hiring?",
+   "url": null, "story_text": null, "created_at": "2026-12-24T11:00:00Z"}
+]}'''
+
+
+class HnLaneTest(unittest.TestCase):
+    def test_parse_hn_algolia_hits(self):
+        recs = lanes.parse_hn_algolia(HN_JSON)
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(recs[0]["url"], "https://example.dev/tool")
+        self.assertIn("Built a tool", recs[0]["snippet"])
+        self.assertEqual(recs[1]["url"], "https://news.ycombinator.com/item?id=402")
+
+    def test_hn_plan_only_for_tech_saas(self):
+        plan = build_plan(("tech_saas",), ["hn_algolia"])
+        self.assertEqual(len(plan), 3)  # one query per niche role, budget-capped
+        self.assertEqual(build_plan(("vastu",), ["hn_algolia"]), [])
+
+    def test_parse_hn_malformed_is_empty(self):
+        self.assertEqual(lanes.parse_hn_algolia("not json"), [])
 
 
 if __name__ == "__main__":

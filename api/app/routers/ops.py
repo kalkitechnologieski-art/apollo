@@ -26,7 +26,8 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.core.errors import REQUEST_ID_STATE
-from app.deps import (PROFILE_PUBLIC, PROFILE_SESSION_READ, profile, services_of, tenant_repo)
+from app.deps import (PROFILE_ADMIN, PROFILE_PUBLIC, PROFILE_SESSION_READ, profile,
+                      require_control_role, services_of, tenant_repo)
 from app.schemas.ops import HealthOut, OpsCounterDay, OpsCountersOut
 from app.services.bootstrap import probe
 from app.services.ports import TenantRepo
@@ -105,6 +106,50 @@ async def counters(request: Request, repo: TenantRepo = Depends(tenant_repo),
             totals[name] = totals.get(name, 0) + int(value)
     totals["approvals_pending"] = pending
     return OpsCountersOut(items=items, totals=totals, days=days, generated_at=int(time.time()))
+
+
+
+@router.post("/canary-probe", openapi_extra=profile(PROFILE_ADMIN))
+async def canary_probe(request: Request, principal: Any = Depends(require_control_role())) -> Any:
+    """Live canary: dependency probes in the health shape, admin-gated.
+
+    Same gating rule as /health (control + redis decide), but authenticated so
+    an operator can distinguish "the process is up" from "the datastores it
+    would actually use are up" before shipping a change.
+    """
+    svc = services_of(request)
+    checks = await probe(svc, timeout_s=PROBE_TIMEOUT_S)
+    serviceable = all(checks.get(name) == "up" for name in _GATING)
+    body = {
+        "ok": serviceable,
+        "checks": checks,
+        "probed_at": int(time.time()),
+        "request_id": str(getattr(request.state, REQUEST_ID_STATE, "00000000")),
+    }
+    if serviceable:
+        return body
+    return JSONResponse(status_code=503, content=body)
+
+
+@router.post("/splink-run", openapi_extra=profile(PROFILE_ADMIN))
+async def splink_run(request: Request, principal: Any = Depends(require_control_role())) -> Any:
+    """Entity-resolution run trigger: mounted honestly, engine not installed.
+
+    Splink is not part of this deployment (see CONTRACT); the nightly SQL
+    dedupe in the worker remains authoritative. Answering 503 with a named
+    code beats a 404 that reads as 'route missing' during incident triage.
+    """
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": {
+                "code": "splink_not_configured",
+                "message": "Splink entity-resolution is not installed on this deployment; "
+                           "the nightly dedupe remains authoritative.",
+                "request_id": str(getattr(request.state, REQUEST_ID_STATE, "00000000")),
+            }
+        },
+    )
 
 
 def _state(started: bool, serviceable: bool) -> str:

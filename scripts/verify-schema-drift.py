@@ -282,6 +282,24 @@ NEVER_SCAN: tuple[str, ...] = (
 )
 
 
+def _local_created_tables(stmts) -> dict[str, list[str]]:
+    """Tables a module creates for itself (local SQLite stores, e.g. ai_funnel's
+    rate-limit `usage`/`cache`): their CREATE lives in the same file, so refs to
+    them reconcile against that CREATE, not the MariaDB DDL set."""
+    local: dict[str, list[str]] = {}
+    for _ln, sql in stmts:
+        for m in CREATE_TABLE.finditer(sql):
+            cols = local.setdefault(m.group(1).lower(), [])
+            body = sql[m.end():_match_body(sql, m.end())]
+            for cm in re.finditer(r"`?([A-Za-z_][A-Za-z0-9_]*)`?\s+([A-Za-z]+)", body):
+                col, head = cm.group(1).lower(), cm.group(2).lower()
+                if col in NON_COLUMNS or head not in SQL_TYPES:
+                    continue
+                if col not in cols:
+                    cols.append(col)
+    return local
+
+
 def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
     findings: list[str] = []
     seen: set[str] = set()
@@ -303,12 +321,14 @@ def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
                 continue
             if exclude and any(x in rel for x in exclude):
                 continue
-            for lineno, sql in statements(py):
+            stmts = statements(py)
+            local_tables = _local_created_tables(stmts)
+            for lineno, sql in stmts:
                 at = f"{rel}:{lineno}"
                 for kind in ("insert", "replace"):
                     for m in RE_TABLES[kind].finditer(sql):
                         t = m.group(1).lower()
-                        cols = tables.get(t)
+                        cols = tables.get(t) or local_tables.get(t)
                         if cols is None:
                             report(at, f"{kind} into table absent from DDL: {t}")
                             continue
@@ -318,7 +338,7 @@ def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
                                 report(at, f"{t}.{c} not in DDL ({kind.upper()})")
                 for m in RE_TABLES["update"].finditer(sql):
                     t = m.group(1).lower()
-                    cols = tables.get(t)
+                    cols = tables.get(t) or local_tables.get(t)
                     if cols is None:
                         report(at, f"update of table absent from DDL: {t}")
                         continue
@@ -338,7 +358,7 @@ def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
                     collist = re.sub(r"\s+", " ", ALIASED.sub(" ", PLACEHOLDER.sub(" ", collist))).strip()
                     if not collist:
                         continue
-                    cols = tables.get(t)
+                    cols = tables.get(t) or local_tables.get(t)
                     if cols is None:
                         report(at, f"select from table absent from DDL: {t}")
                         continue

@@ -359,6 +359,53 @@ def parse_maharera_listing(body, *, source_id: str = "maharera_listing",
     return out
 
 
+
+
+def parse_hn_algolia(body, *, source_id: str = "hn_algolia", max_items: int = 25) -> list[dict]:
+    """Parse HN Algolia search_by_date JSON into raw records.
+
+    Hit shape: title, url (may be null for Ask HN), story_text/text (HTML),
+    created_at, objectID. URL-less hits point at the HN discussion page.
+    Malformed JSON yields [] -- a lane never crashes the hourly chain.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        text = bytes(body).decode("utf-8", "replace")
+    else:
+        text = body or ""
+    if not text.strip():
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    hits = data.get("hits") if isinstance(data, dict) else None
+    if not isinstance(hits, list):
+        return []
+    out: list[dict] = []
+    for hit in hits:
+        if len(out) >= max_items or not isinstance(hit, dict):
+            continue
+        title = _clean_html_text(str(hit.get("title") or hit.get("story_title") or ""))
+        if not title:
+            continue
+        url = str(hit.get("url") or "").strip()
+        if not url and hit.get("objectID"):
+            url = f"https://news.ycombinator.com/item?id={hit['objectID']}"
+        if not url:
+            continue
+        snippet = _clean_html_text(str(hit.get("story_text") or hit.get("text") or ""))[:600]
+        out.append({
+            "url": url,
+            "title": title,
+            "content": snippet,
+            "snippet": snippet,
+            "engine": source_id,
+            "score": 1.0,
+            "published_at": hit.get("created_at") or None,
+        })
+    return out
+
+
 def records_from_raw(raws, seen, *, niche, source, city, query, fetched_at,
                      max_items=20, lane_url="", extra_by_url=None) -> list[dict]:
     """Normalize raw parser output into the discovery JSONL record shape.
@@ -546,6 +593,12 @@ def build_plan(niches, source_ids, *, city_override=None) -> list[LaneRequest]:
                     reqs.append(LaneRequest(spec.id, niche,
                                             sm.MAHARERA_TEMPLATE.format(page=page),
                                             city=city, query=f"page={page}"))
+            elif spec.kind == "hn_algolia":
+                for role in sm.NICHES[niche]["roles"]:
+                    reqs.append(LaneRequest(
+                        spec.id, niche,
+                        sm.HN_ALGOLIA_TEMPLATE.format(q=urllib.parse.quote_plus(role)),
+                        city=city, query=role))
             elif spec.kind == "youtube_rss":
                 for cid in sm.YOUTUBE_CHANNEL_IDS[niche]:
                     reqs.append(LaneRequest(spec.id, niche,
@@ -579,6 +632,8 @@ def parse_body(req: LaneRequest, body, *, max_items: int) -> list[dict]:
                               company=req.company, source_id=req.source_id, max_items=max_items)
     if spec.kind == "maharera_listing":
         return parse_maharera_listing(body, source_id=req.source_id, max_items=max_items)
+    if spec.kind == "hn_algolia":
+        return parse_hn_algolia(body, source_id=req.source_id, max_items=max_items)
     if spec.kind == "youtube_rss":
         return parse_youtube_rss(body, source_id=req.source_id, max_items=max_items)
     return []
