@@ -99,7 +99,7 @@ def _call_openai_compat(base_url: str, api_key: str, model: str, prompt: str, *,
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
-        "max_tokens": 260,
+        "max_tokens": 600,
     }
     headers = {"Content-Type": "application/json", "User-Agent": "KalkiAIFunnel/2.0"}
     if api_key:
@@ -117,7 +117,7 @@ def _call_gemini(api_key: str, model: str, prompt: str, *, timeout_s: float = 12
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 260, "responseMimeType": "application/json"},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 600, "responseMimeType": "application/json"},
     }
     req = urllib.request.Request(
         url,
@@ -276,7 +276,7 @@ def judge_signal(
             raw_resp = _call_openai_compat(
                 "https://api.groq.com/openai/v1",
                 os.environ["GROQ_API_KEY"],
-                "openai/gpt-oss-20b",
+                "qwen/qwen3.8-27b",
                 prompt,
             )
         used_provider = "groq_free"
