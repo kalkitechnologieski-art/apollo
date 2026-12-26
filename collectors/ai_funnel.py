@@ -66,6 +66,9 @@ def redact_pii(text: str) -> str:
 def _prompt_for(redacted: str, verdict: ScenarioVerdict) -> str:
     return (
         "Classify this anonymized Indian/NRI social comment, review, or business launch signal.\n"
+        "Role rule: 'consumer' includes BOTH individuals AND B2B businesses/developers/builders/interior designers/architects "
+        "seeking Astrology, Vastu, websites, CRM, or leads. 'competitor' is ONLY rival astrologers/pandits/vastu consultants/"
+        "tarot readers/agencies promoting their own services. 'suppressed' is spam/noise/opt-out.\n"
         f"Rule-engine baseline: family={verdict.primary_family}, scenario={verdict.primary_scenario_id} "
         f"({verdict.primary_label}), score={verdict.intent_score}.\n"
         "Respond ONLY with valid JSON keys:\n"
