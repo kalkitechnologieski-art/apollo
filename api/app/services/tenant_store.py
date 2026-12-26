@@ -67,7 +67,10 @@ MAP_SIGNALS_BASE = (
     "AND {contact_guard} "
     "AND (%s IS NULL OR s.platform = %s) AND (%s IS NULL OR s.signal_type = %s) "
     "AND (%s IS NULL OR e.consumer_score >= %s) AND (%s IS NULL OR e.pin_code = %s) "
-    "ORDER BY (CASE WHEN e.email IS NOT NULL AND e.email LIKE '%%_@_%%.__%%' "
+    "ORDER BY "
+    "(CASE WHEN s.signal_kind IN ('reddit_ask', 'telegram_demand', 'buyer_intent_rss', 'enriched_consumer') "
+    "THEN 0 WHEN s.signal_kind = 'gbp_listing' THEN 2 ELSE 1 END), "
+    "(CASE WHEN e.email IS NOT NULL AND e.email LIKE '%%_@_%%.__%%' "
     "AND COALESCE(e.whatsapp_e164, e.phone_e164) IS NOT NULL THEN 0 ELSE 1 END), "
     "e.consumer_score DESC, s.collected_at DESC LIMIT %s"
 )

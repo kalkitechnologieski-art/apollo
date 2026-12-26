@@ -183,6 +183,11 @@ export class SignalStream {
       if (source !== this.source) return;
       this.handleFrame(raw);
     });
+    source.addEventListener('heartbeat', () => {
+      if (source !== this.source) return;
+      this.lastEventAt = Date.now();
+      if (this.state !== 'open') this.setState('open');
+    });
     this.startWatchdog();
   }
 
