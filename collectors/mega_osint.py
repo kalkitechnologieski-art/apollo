@@ -39,6 +39,7 @@ from collectors.email_hygiene import verify_email_hygiene
 from collectors.proxy_router import ProxyBudgetTracker
 from collectors.scenario_engine import ScenarioVerdict, evaluate_scenarios
 from collectors.site_enricher import enrich_website
+from collectors.smtp_verifier import verify_email_smtp
 
 _GENERIC_HANDLE_RE = re.compile(r"^(?:user|admin|test|info|guest|owner|india|astro|vastu|official|team)\d*$", re.I)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{2,120}\.[A-Za-z]{2,12}")
@@ -55,10 +56,15 @@ class MegaEnrichResult:
     email_verified_mx: bool = False
     email_holehe_hits: int = 0
     email_gravatar: bool = False
+    smtp_status: str = "unchecked"
+    smtp_deliverable: bool | None = None
     phone_e164: str | None = None
     wa_e164: str | None = None
     wa_native_proof: bool = False
     phone_carrier: str | None = None
+    ignorant_hits: list[str] = field(default_factory=list)
+    avatar_url: str | None = None
+    user_scanner_meta: dict[str, Any] = field(default_factory=dict)
     website: str | None = None
     city: str | None = None
     pin_code: str | None = None
@@ -311,6 +317,97 @@ def _run_holehe(email: str, timeout_s: float = 15.0) -> int:
         return 0
 
 
+def _run_user_scanner(target: str, *, mode: str = "username", modules: str = "github,gravatar", timeout_s: float = 15.0) -> dict[str, Any]:
+    """Run ``user-scanner`` (v1.5.2+) safely in JSON mode and extract rich profile metadata."""
+    import tempfile  # noqa: PLC0415
+
+    us = _find_bin("user-scanner")
+    if not us or not target:
+        return {}
+    flag = "-e" if mode == "email" else "-u"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        subprocess.run(
+            (us, flag, target, "-m", modules, "-t", "5", "-f", "json", "-o", str(tmp_path)),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+            return {}
+        data = json.loads(tmp_path.read_text(encoding="utf-8", errors="replace"))
+        return _extract_user_scanner_meta(data)
+    except Exception:
+        return {}
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _extract_user_scanner_meta(payload: Any) -> dict[str, Any]:
+    """Normalize ``user-scanner`` JSON output into compact location/company/website/avatar fields."""
+    meta: dict[str, Any] = {"hits": []}
+    stack: list[Any] = [payload]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            found = node.get("status") in ("found", "Found", True) or node.get("found") is True
+            site = node.get("site") or node.get("site_name") or node.get("module")
+            if found and site:
+                meta["hits"].append(str(site))
+            extra = node.get("metadata") or node.get("extra") or node
+            if isinstance(extra, dict):
+                for src_k, dst_k in (
+                    ("name", "name"),
+                    ("company", "company"),
+                    ("location", "location"),
+                    ("website", "website"),
+                    ("avatar", "avatar_url"),
+                ):
+                    val = extra.get(src_k)
+                    if val and not meta.get(dst_k):
+                        meta[dst_k] = str(val)[:240]
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+    meta["hits"] = sorted(set(meta["hits"]))[:10]
+    return meta
+
+
+def _run_ignorant(phone_e164: str, timeout_s: float = 10.0) -> list[str]:
+    """Silently check Instagram/Snapchat/Amazon presence for an Indian ``+91`` mobile number."""
+    ig = _find_bin("ignorant")
+    if not ig or not phone_e164:
+        return []
+    digits = re.sub(r"\D", "", phone_e164)
+    if len(digits) == 12 and digits.startswith("91"):
+        cc, local = "91", digits[2:]
+    elif len(digits) == 10 and digits[0] in "6789":
+        cc, local = "91", digits
+    else:
+        return []
+    try:
+        proc = subprocess.run((ig, cc, local), capture_output=True, text=True, timeout=timeout_s, check=False)
+        hits: list[str] = []
+        for ln in (proc.stdout or "").splitlines():
+            clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln).strip()
+            if clean.startswith("[+]"):
+                site = clean[3:].strip().split()[0]
+                if site and "." in site:
+                    hits.append(site.lower())
+        return sorted(set(hits))[:6]
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
 def _pivot_searxng(query: str, *, searx_url: str = "http://127.0.0.1:8888", max_hits: int = 5) -> list[str]:
     url = f"{searx_url.rstrip('/')}/search?q={urllib.parse.quote_plus(query)}&categories=web&format=json"
     try:
@@ -430,18 +527,29 @@ def run_mega_osint(
                 email = gh_ems[0]
                 out.provenance.append({"field": "email", "tool": "github_commits", "url": f"https://github.com/{handle.lstrip('@')}", "confidence": 0.86})
 
-    # ── Hop 3: Cross-platform handle sweep (socialscan + enola + deep burst) ─
+    # ── Hop 3: Cross-platform handle sweep (socialscan + enola + user-scanner) ─
     clean_handle = (handle or "").lstrip("@").strip()
     if _is_distinctive_handle(clean_handle):
         out.hops_executed.append("hop3_username_sweep")
         out.socialscan_confirmed = _run_socialscan(clean_handle)
         profiles: set[str] = set(_run_enola(clean_handle, timeout_s=10.0))
+        us_meta = _run_user_scanner(clean_handle, mode="username", modules="github,gravatar", timeout_s=12.0)
+        if us_meta:
+            out.user_scanner_meta = us_meta
+            if us_meta.get("avatar_url") and not out.avatar_url:
+                out.avatar_url = str(us_meta["avatar_url"])
+            if us_meta.get("website") and not out.website and not is_junk_url(str(us_meta["website"])):
+                out.website = str(us_meta["website"])[:500]
+            if us_meta.get("location") and not out.city:
+                out.city = str(us_meta["location"])[:100]
+            if us_meta.get("hits"):
+                out.hops_executed.append("hop3b_user_scanner")
         if deep_mode:
             profiles.update(_run_sherlock(clean_handle, timeout_s=16.0))
             profiles.update(_run_maigret(clean_handle, timeout_s=22.0))
         out.social_profiles = sorted(profiles)[:20]
 
-    # ── Hop 4: Email intelligence (hygiene + MX + Gravatar + holehe) ─────────
+    # ── Hop 4: Email intelligence (hygiene + MX + Gravatar + holehe + SMTP) ─
     if email:
         out.hops_executed.append("hop4_email_intel")
         eh = verify_email_hygiene(email, check_mx=not out.email_verified_mx)
@@ -451,8 +559,21 @@ def run_mega_osint(
             out.email_gravatar = check_gravatar_exists(eh.normalized)
             if deep_mode or out.email_verified_mx:
                 out.email_holehe_hits = _run_holehe(eh.normalized, timeout_s=12.0)
+            smtp_res = verify_email_smtp(eh.normalized, timeout_s=5.0, check_catch_all=True)
+            out.smtp_status = smtp_res.status
+            out.smtp_deliverable = smtp_res.deliverable
+            out.hops_executed.append("hop4b_smtp_verify")
+            if smtp_res.status == "invalid":
+                out.email = None
+                out.email_verified_mx = False
+            elif not out.user_scanner_meta.get("avatar_url"):
+                us_em = _run_user_scanner(eh.normalized, mode="email", modules="github,gravatar", timeout_s=10.0)
+                if us_em.get("avatar_url"):
+                    out.avatar_url = str(us_em["avatar_url"])
+                if us_em.get("hits"):
+                    out.user_scanner_meta = {**out.user_scanner_meta, **us_em}
 
-    # ── Hop 5: Phone E.164 & Indian carrier validation ───────────────────────
+    # ── Hop 5: Phone E.164, Indian carrier & ignorant silent corroboration ───
     if phone:
         out.hops_executed.append("hop5_phone_carrier")
         e164, cname = validate_phone_with_carrier(phone)
@@ -460,6 +581,10 @@ def run_mega_osint(
             out.phone_e164 = e164
             out.wa_e164 = e164
             out.phone_carrier = cname
+            ig_hits = _run_ignorant(e164, timeout_s=8.0)
+            if ig_hits:
+                out.ignorant_hits = ig_hits
+                out.hops_executed.append("hop5b_ignorant")
 
     # ── Hop 6: SearXNG pivot for high-intent locked profiles ─────────────────
     if deep_mode and not (out.email and out.wa_e164) and (out.city or clean_handle):
@@ -502,16 +627,23 @@ def run_mega_osint(
 
     # Smart Identity Confidence Formula (prevent wrong-person merges; >=75 required)
     id_score = 0
-    if out.email and (out.email_holehe_hits >= 1 or out.email_gravatar or out.email_verified_mx):
+    if out.email and (
+        out.smtp_status == "deliverable"
+        or out.email_holehe_hits >= 1
+        or out.email_gravatar
+        or out.email_verified_mx
+    ):
         id_score += 45
-    elif out.wa_e164 and out.wa_native_proof:
+    elif out.wa_e164 and (out.wa_native_proof or out.ignorant_hits):
         id_score += 45
-    if out.socialscan_confirmed:
+    if out.socialscan_confirmed or out.user_scanner_meta.get("hits"):
         id_score += 30
     if out.city or out.pin_code:
         id_score += 20
     if _is_distinctive_handle(clean_handle) and out.social_profiles:
         id_score += 15
+    if out.avatar_url:
+        id_score += 10
     out.identity_score = min(100, id_score)
     out.merge_safe = out.identity_score >= 75
 

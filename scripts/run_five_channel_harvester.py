@@ -526,12 +526,48 @@ def _clean_rss_title(title: str, platform: str) -> str:
     return re.sub(r"\s+", " ", t)
 
 
-def harvest_gnews_social(ledger: _MonthlyLedger, *, max_items: int = 24) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _decode_gnews_url(rss_url: str, ledger: _MonthlyLedger) -> str | None:
+    """Decode an opaque ``news.google.com/rss/articles/...`` URL to its real platform URL."""
+    if "news.google.com/rss/articles/" not in (rss_url or ""):
+        return None
+    proxy_url = os.environ.get("KALKI_PROXY_OSINT_URL") or None
+    if proxy_url and not ledger.allowed("searxng_fallback"):
+        return None
+    try:
+        from googlenewsdecoder import gnewsdecoder  # noqa: PLC0415
+
+        res = gnewsdecoder(rss_url, proxy=proxy_url, interval=0)
+        if proxy_url:
+            ledger.record("searxng_fallback", 3500)
+        if isinstance(res, dict) and res.get("success") and res.get("decoded_url"):
+            u = str(res["decoded_url"]).strip()
+            if u.startswith(("http://", "https://")):
+                return u[:500]
+    except Exception:
+        pass
+    return None
+
+
+def _extract_handle_from_decoded_url(url: str, platform: str) -> str:
+    if not url:
+        return ""
+    if platform == "linkedin":
+        m = re.search(r"linkedin\.com/posts/([A-Za-z0-9-]+)_", url)
+        if m:
+            return m.group(1)[:60]
+    if platform == "quora":
+        m = re.search(r"quora\.com/profile/([A-Za-z0-9-]+)", url)
+        if m:
+            return m.group(1)[:60]
+    return ""
+
+
+def harvest_gnews_social(ledger: _MonthlyLedger, *, max_items: int = 24, max_decode: int = 6) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Fetch 1 rotated India RSS feed per run across Quora, LinkedIn Posts & Facebook Groups."""
     bucket = int(time.time() // 300)
     platform, signal_kind, signal_type, niche, query, base_score = _GNEWS_ROTATION[bucket % len(_GNEWS_ROTATION)]
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
-    meta = {"platform": platform, "signal_kind": signal_kind, "mode": "direct", "errors": 0}
+    meta: dict[str, Any] = {"platform": platform, "signal_kind": signal_kind, "mode": "direct", "decoded": 0, "errors": 0}
     raw: bytes | None = None
     proxy_url = os.environ.get("KALKI_PROXY_OSINT_URL") or None
 
@@ -570,6 +606,7 @@ def harvest_gnews_social(ledger: _MonthlyLedger, *, max_items: int = 24) -> tupl
         return [], meta
 
     out: list[dict[str, Any]] = []
+    decode_left = max_decode
     for it in root.findall(".//item"):
         if len(out) >= max_items:
             break
@@ -591,6 +628,14 @@ def harvest_gnews_social(ledger: _MonthlyLedger, *, max_items: int = 24) -> tupl
         max_age_s = 180 * 86400 if platform == "quora" else 45 * 86400
         if time.time() - occ_ts > max_age_s:
             continue
+        decoded_handle = ""
+        if decode_left > 0 and "news.google.com/rss/articles/" in link:
+            decode_left -= 1
+            decoded = _decode_gnews_url(link, ledger)
+            if decoded:
+                link = decoded
+                decoded_handle = _extract_handle_from_decoded_url(decoded, platform)
+                meta["decoded"] += 1
         combined = f"{title} {desc}".strip()
         sig_type = signal_type
         if re.search(r"\b(hiring|job|engineer|developer|opening|role)\b", title, re.I) and platform == "linkedin":
@@ -602,7 +647,7 @@ def harvest_gnews_social(ledger: _MonthlyLedger, *, max_items: int = 24) -> tupl
                 "signal_type": sig_type,
                 "niche": niche,
                 "name": title[:160],
-                "handle": "",
+                "handle": decoded_handle,
                 "headline": title[:260],
                 "body": combined[:1800],
                 "source_url": link[:500],

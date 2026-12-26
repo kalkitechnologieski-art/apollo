@@ -91,7 +91,7 @@ def main() -> int:
                   AND (e.consumer_score >= 68 OR e.website IS NOT NULL OR e.email IS NOT NULL)
                 ORDER BY
                   (e.email IS NOT NULL AND e.whatsapp_e164 IS NOT NULL) DESC,
-                  (e.source_platform IN ('youtube', 'reddit', 'telegram')) DESC,
+                  (e.source_platform IN ('youtube', 'reddit', 'quora', 'linkedin', 'facebook', 'telegram')) DESC,
                   e.consumer_score DESC,
                   e.last_seen_at DESC
                 LIMIT %s
@@ -110,6 +110,8 @@ def main() -> int:
             "suppressed_noise": 0,
             "merge_safe_75": 0,
             "holehe_verified": 0,
+            "smtp_deliverable": 0,
+            "ignorant_verified": 0,
             "dns_mx_verified": 0,
             "dots_sent": 0,
             "samples": [],
@@ -139,6 +141,10 @@ def main() -> int:
                     stats["merge_safe_75"] += 1
                 if res.email_holehe_hits > 0:
                     stats["holehe_verified"] += 1
+                if res.smtp_status == "deliverable":
+                    stats["smtp_deliverable"] += 1
+                if res.ignorant_hits:
+                    stats["ignorant_verified"] += 1
                 if res.dns_info.get("has_mx"):
                     stats["dns_mx_verified"] += 1
 
@@ -162,9 +168,14 @@ def main() -> int:
                     "merge_safe": res.merge_safe,
                     "contact_tier": res.contact_tier,
                     "carrier": res.phone_carrier,
+                    "ignorant_hits": res.ignorant_hits,
+                    "smtp_status": res.smtp_status,
+                    "smtp_deliverable": res.smtp_deliverable,
                     "dns": res.dns_info,
                     "holehe_hits": res.email_holehe_hits,
                     "gravatar": res.email_gravatar,
+                    "avatar_url": res.avatar_url,
+                    "user_scanner_hits": res.user_scanner_meta.get("hits", []),
                     "socialscan": res.socialscan_confirmed,
                     "profiles": res.social_profiles[:10],
                     "github_emails": res.github_emails,

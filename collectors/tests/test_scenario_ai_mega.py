@@ -7,8 +7,9 @@ import unittest
 from pathlib import Path
 
 from collectors.ai_funnel import AIFunnelCache, judge_signal, redact_pii
-from collectors.mega_osint import detect_tech_and_gaps, validate_phone_with_carrier
+from collectors.mega_osint import _extract_user_scanner_meta, detect_tech_and_gaps, validate_phone_with_carrier
 from collectors.scenario_engine import SCENARIO_RULES, evaluate_scenarios, total_scenario_count
+from collectors.smtp_verifier import classify_smtp_codes
 
 
 class TestScenarioEngine(unittest.TestCase):
@@ -78,6 +79,33 @@ class TestAIFunnelAndMegaHelpers(unittest.TestCase):
         self.assertIn("no_https", gaps)
         self.assertIn("missing_whatsapp_cta", gaps)
         self.assertIn("cms:wordpress", gaps)
+
+    def test_smtp_code_classification(self) -> None:
+        self.assertEqual(classify_smtp_codes(250, 550), ("deliverable", True, False))
+        self.assertEqual(classify_smtp_codes(250, 250), ("catch_all", True, True))
+        self.assertEqual(classify_smtp_codes(550, None), ("invalid", False, False))
+        self.assertEqual(classify_smtp_codes(451, None), ("unknown", None, None))
+        self.assertEqual(classify_smtp_codes(None, None), ("unknown", None, None))
+
+    def test_user_scanner_meta_extraction(self) -> None:
+        sample = [
+            {
+                "site_name": "github",
+                "status": "Found",
+                "metadata": {
+                    "name": "Riya Biswas",
+                    "company": "Hiring Panda",
+                    "location": "Patna, India",
+                    "website": "https://hiringpanda.in",
+                    "avatar": "https://avatars.githubusercontent.com/u/123?v=4",
+                },
+            }
+        ]
+        meta = _extract_user_scanner_meta(sample)
+        self.assertEqual(meta["hits"], ["github"])
+        self.assertEqual(meta["company"], "Hiring Panda")
+        self.assertEqual(meta["location"], "Patna, India")
+        self.assertTrue(meta["avatar_url"].startswith("https://"))
 
 
 if __name__ == "__main__":
