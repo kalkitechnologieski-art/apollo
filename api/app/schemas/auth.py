@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.common import EMAIL_MAX_LEN, EMAIL_PATTERN, ID_PATTERN, UUID_PATTERN
 
@@ -19,6 +19,15 @@ class LoginRequest(Strict):
     totp: str | None = Field(default=None, pattern=r"^\d{6}$")
     recovery: str | None = Field(default=None, min_length=6, max_length=16)
     org: str | None = Field(default=None, pattern=UUID_PATTERN)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_email(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "email" in data and "identifier" not in data:
+            out = dict(data)
+            out["identifier"] = out.pop("email")
+            return out
+        return data
 
 
 class RefreshRequest(Strict):
@@ -79,6 +88,7 @@ class MeOut(Strict):
     status: str
     control_role: str | None
     org8: str | None
+    active_org_id: str | None = None
     org_name: str | None
     role: str | None
     mfa: bool

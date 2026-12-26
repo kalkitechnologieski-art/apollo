@@ -318,6 +318,85 @@ def should_advance_layer(
     return True, "allowed"
 
 
+# --------------------------------------------------------------------------- #
+# Lead priority score (public-data enrichment): contactability + evidence
+# --------------------------------------------------------------------------- #
+
+#: Contactability weights. Email and phone are direct contact channels; a
+#: website alone is a *route* to contact, not contact itself, so it pays least.
+LEAD_WEIGHT_EMAIL: Final[int] = 35
+LEAD_WEIGHT_PHONE: Final[int] = 30
+LEAD_WEIGHT_WEBSITE: Final[int] = 15
+#: Evidence strength pays per distinct provenance observation and saturates:
+#: the 6th copy of one page must not outrank a second real channel.
+LEAD_EVIDENCE_PER_SOURCE: Final[int] = 3
+LEAD_EVIDENCE_CAP: Final[int] = 15
+#: Freshness pays 5 points inside the grace window and decays linearly to 0
+#: at 180 days. An *unknown* age pays a neutral 2: penalising "we did not
+#: record when" as if it were stale would bury every legacy row.
+LEAD_FRESHNESS_MAX: Final[int] = 5
+LEAD_FRESHNESS_GRACE_DAYS: Final[int] = 30
+LEAD_FRESHNESS_SPAN_DAYS: Final[int] = 180
+LEAD_FRESHNESS_UNKNOWN: Final[int] = 2
+
+
+@dataclass(frozen=True, slots=True)
+class LeadPriorityResult:
+    """0-100 priority with every input visible; monotonic in each input."""
+
+    score: int
+    band: str  # high | medium | low
+    inputs: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"lead_score": self.score, "lead_band": self.band, "lead_inputs": dict(self.inputs)}
+
+
+def compute_lead_priority(
+    *,
+    has_email: bool = False,
+    has_phone: bool = False,
+    has_website: bool = False,
+    provenance_count: int = 0,
+    age_days: int | None = None,
+) -> LeadPriorityResult:
+    """Small, legible priority score. No ML; the ONNX gate already ran upstream.
+
+    ``score = contactability(<=80) + evidence(<=15) + freshness(<=5)``.
+    Adding any real channel, any further distinct provenance source, or
+    freshness can only raise the score, never lower it.
+    """
+    contactability = (
+        (LEAD_WEIGHT_EMAIL if has_email else 0)
+        + (LEAD_WEIGHT_PHONE if has_phone else 0)
+        + (LEAD_WEIGHT_WEBSITE if has_website else 0)
+    )
+    evidence = min(LEAD_EVIDENCE_CAP, max(0, int(provenance_count)) * LEAD_EVIDENCE_PER_SOURCE)
+    if age_days is None:
+        freshness = LEAD_FRESHNESS_UNKNOWN
+    elif int(age_days) <= LEAD_FRESHNESS_GRACE_DAYS:
+        freshness = LEAD_FRESHNESS_MAX
+    else:
+        decayed = LEAD_FRESHNESS_MAX - (int(age_days) - LEAD_FRESHNESS_GRACE_DAYS) // 30
+        freshness = max(0, decayed)
+    score = max(0, min(100, contactability + evidence + freshness))
+    band = "high" if score >= 70 else "medium" if score >= 45 else "low"
+    return LeadPriorityResult(
+        score=score,
+        band=band,
+        inputs={
+            "has_email": bool(has_email),
+            "has_phone": bool(has_phone),
+            "has_website": bool(has_website),
+            "provenance_count": max(0, int(provenance_count)),
+            "age_days": None if age_days is None else int(age_days),
+            "contactability": contactability,
+            "evidence_points": evidence,
+            "freshness_points": freshness,
+        },
+    )
+
+
 def get_layer_summary() -> list[dict[str, Any]]:
     """Serializable view of the 6-layer DAG for ops/diagnostics."""
     return [

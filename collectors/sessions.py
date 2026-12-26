@@ -34,6 +34,11 @@ Nothing in this module can post, send, upload or publish anything: the only
 external call it makes is the caller-supplied ``CanaryProbe.get`` and the only
 verb it ever uses is GET. There is no outbox import, and the static guard in
 ``collectors/tests/test_sessions.py`` enforces that.
+
+An *account* is one login: ``org8:platform:label`` (the unlabeled legacy form
+is ``org8:platform``, which ``default`` maps onto). Two logins of the same
+platform share the platform's policy and nothing else - each has its own proxy
+binding, budget, warm-up counter, single-flight lock and pause state.
 """
 
 from __future__ import annotations
@@ -68,8 +73,18 @@ DEFAULT_LOCK_TTL_S: int = 300
 MAX_HANDOVER_CHARS: int = 4096
 
 #: The vault ``kind`` a platform session is sealed under. ``label`` is the
-#: platform name, so the AAD binds the ciphertext to (org, kind, id, label).
+#: platform name (plus the account label when there is more than one account),
+#: so the AAD binds the ciphertext to (org, kind, id, label).
 KIND_PLATFORM_SESSION: str = "platform_session"
+
+#: An account registered without a label is the legacy/default account. Its
+#: state key keeps the pre-label shape (``org8:platform``), so an existing
+#: handover keeps its budget, proxy binding, lock and pause across the upgrade.
+DEFAULT_LABEL: str = "default"
+
+#: Long enough for ``ig-a`` or ``client-2026``, short enough that an account id
+#: stays a bounded store key.
+MAX_LABEL_LEN: int = 24
 
 
 # --------------------------------------------------------------------------- #
@@ -216,12 +231,44 @@ def policy_for(platform: str) -> PlatformPolicy:
 def _session_key(value: str) -> str:
     """A store key fragment: no separators a key layout could collide on.
 
-    Account ids are org8:platform or a uuid; nothing secret belongs here, and a
-    value that tries to smuggle a colon-star pattern is flattened rather than
-    trusted.
+    Account ids are org8:platform[:label] or a uuid; nothing secret belongs
+    here, and a value that tries to smuggle a colon-star pattern is flattened
+    rather than trusted.
     """
     text = re.sub(r"[^A-Za-z0-9_.@-]+", "_", str(value or "")).strip("_")
     return text[:120] or "anon"
+
+
+def normalize_label(value: Any) -> str:
+    """Canonical account label: lowercase ``[a-z0-9_-]``, bounded, default when empty.
+
+    Sanitising (rather than rejecting) is deliberate: the label comes from an
+    operator, and one canonical form is what keeps ``IG-A``, ``ig a`` and
+    ``ig-a`` on the same account instead of three half-empty ones. A label that
+    normalises to nothing is refused rather than silently becoming ``default``:
+    that would put a second login on the first one's state.
+    """
+    text = str(value or "").strip().lower()
+    if not text:
+        return DEFAULT_LABEL
+    text = re.sub(r"[^a-z0-9_-]+", "-", text)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")
+    bounded = text[:MAX_LABEL_LEN].strip("-_")
+    if not bounded:
+        raise ValueError("label has no usable characters")
+    return bounded
+
+
+def account_id(org8: str, platform: str, label: str = DEFAULT_LABEL) -> str:
+    """State identity for one account: ``org8:platform`` or ``org8:platform:label``.
+
+    The unlabeled form is the legacy key, and ``default`` maps onto it, so a
+    session registered before labels existed keeps exactly the state it had.
+    Two logins of the same platform are two ids and share nothing.
+    """
+    base = f"{_session_key(org8)}:{_session_key(str(platform or '').strip().lower())}"
+    name = normalize_label(label)
+    return base if name == DEFAULT_LABEL else f"{base}:{name}"
 
 
 def _events_key(account: str) -> str:
@@ -774,7 +821,13 @@ class SessionLease:
 
 @dataclass(slots=True)
 class PlatformSession:
-    """One account on one platform, with every external dependency injected."""
+    """One account on one platform, with every external dependency injected.
+
+    ``label`` names which login of that platform this is (``ig-a``, ``ig-b``).
+    It is the last field so positional construction keeps working, and it
+    defaults to :data:`DEFAULT_LABEL`, whose account id is the legacy
+    ``org8:platform`` key.
+    """
 
     org8: str
     platform: str
@@ -787,10 +840,13 @@ class PlatformSession:
     canary_url: str = ""
     clock: Callable[[], float] = time.time
     lock_ttl_s: int = DEFAULT_LOCK_TTL_S
+    label: str = DEFAULT_LABEL
 
     def __post_init__(self) -> None:
+        self.platform = str(self.platform or "").strip().lower()
+        self.label = normalize_label(self.label)
         if not self.account:
-            self.account = f"{self.org8}:{self.platform}"
+            self.account = account_id(self.org8, self.platform, self.label)
         if self.policy is None:
             self.policy = policy_for(self.platform)
         if not self.canary_url:
@@ -867,35 +923,59 @@ class PlatformSession:
         )
 
 
-def _pair_key(org8: str, platform: str) -> str:
-    return f"{_session_key(org8)}:{_session_key(platform)}"
-
-
 @dataclass(slots=True)
 class PlatformSessions:
     """The object the worker drops into ``ctx.state["platform_sessions"]``.
 
+    One entry per *account*, keyed by ``org8:platform[:label]``. Two Instagram
+    logins are two entries, and every piece of state behind them - proxy
+    binding, budget, warm-up counter, single-flight lock, pause - is keyed by
+    the account id, so nothing is shared between them.
+
     No registered session means "nothing to protect here" and the caller keeps
-    its old behaviour: an org without a handover never pays for this layer.
+    its old behaviour: an org without a handover never pays for this layer. A
+    *named* label that is not registered is a refusal instead, so a typo cannot
+    silently run the default account under another label.
     """
 
     sessions: dict[str, PlatformSession] = field(default_factory=dict)
 
     def register(self, session: PlatformSession) -> None:
-        key = _pair_key(session.org8, session.platform)
+        key = _session_key(session.account)
         existing = self.sessions.get(key)
         if existing is not None and existing is not session:
             raise ValueError(f"session already registered for {key}")
         self.sessions[key] = session
 
-    def get(self, org8: str, platform: str) -> PlatformSession | None:
-        return self.sessions.get(_pair_key(org8, platform))
+    def get(
+        self, org8: str, platform: str, label: str = DEFAULT_LABEL
+    ) -> PlatformSession | None:
+        return self.sessions.get(_session_key(account_id(org8, platform, label)))
+
+    def labels(self, org8: str, platform: str) -> tuple[str, ...]:
+        """Every account label registered for this org and platform, sorted."""
+        org = _session_key(org8)
+        plat = str(platform or "").strip().lower()
+        return tuple(
+            sorted(
+                session.label
+                for session in self.sessions.values()
+                if _session_key(session.org8) == org and session.platform == plat
+            )
+        )
 
     def preflight(
-        self, org8: str, platform: str, probe: CanaryProbe | None = None
+        self,
+        org8: str,
+        platform: str,
+        probe: CanaryProbe | None = None,
+        *,
+        label: str = DEFAULT_LABEL,
     ) -> Preflight:
-        session = self.get(org8, platform)
+        session = self.get(org8, platform, label)
         if session is None:
+            if normalize_label(label) != DEFAULT_LABEL:
+                return Preflight(False, reason="no_session")
             return Preflight(True, reason="no_session")
         return session.preflight(probe)
 

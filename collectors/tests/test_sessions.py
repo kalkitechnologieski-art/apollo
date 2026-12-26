@@ -16,8 +16,10 @@ import pytest
 
 from collectors.base import Outcome
 from collectors.sessions import (
+    DEFAULT_LABEL,
     DEFAULT_POLICY,
     MAX_CHALLENGE_BACKOFF_S,
+    MAX_LABEL_LEN,
     PLATFORM_POLICIES,
     AccountBudget,
     CanaryResponse,
@@ -34,8 +36,10 @@ from collectors.sessions import (
     ProxyBinder,
     ProxyBindingError,
     SingleFlight,
+    account_id,
     inspect_canary,
     normalize_handover,
+    normalize_label,
     policy_for,
     record_challenge,
 )
@@ -74,6 +78,18 @@ class StaticResolver:
     def resolve(self, session_id: str) -> str | None:
         self.asked.append(session_id)
         return self.proxy
+
+
+class MappingResolver:
+    """Proxy resolver keyed by the session id the binder asks about."""
+
+    def __init__(self, mapping: dict[str, str] | None = None) -> None:
+        self.mapping = dict(mapping or {})
+        self.asked: list[str] = []
+
+    def resolve(self, session_id: str) -> str | None:
+        self.asked.append(session_id)
+        return self.mapping.get(session_id, f"proxy-{session_id}")
 
 
 CLEAN_ROBOTS = CanaryResponse(
@@ -151,6 +167,52 @@ def rig(
         clock=clock,
     )
     return Rig(clock, store, budget, binder, flights, session, probe or Probe(), policy)
+
+
+@dataclass
+class Fleet:
+    """Several labeled logins of one platform: shared stores, disjoint state."""
+
+    clock: StepClock
+    store: MemorySessionStore
+    budget: AccountBudget
+    binder: ProxyBinder
+    flights: SingleFlight
+    registry: PlatformSessions
+    resolver: MappingResolver
+    probe: Probe
+
+    def session(self, label: str) -> PlatformSession:
+        found = self.registry.get(ORG_A, "instagram", label)
+        assert found is not None, f"no session registered for {label}"
+        return found
+
+
+def fleet(*labels: str, policy: PlatformPolicy | None = None) -> Fleet:
+    clock = StepClock()
+    store = MemorySessionStore(clock)
+    resolver = MappingResolver()
+    binder = ProxyBinder(resolver, MemoryBindingStore())
+    flights = SingleFlight(MemoryLockStore(clock))
+    budget = AccountBudget(store, clock)
+    registry = PlatformSessions()
+    chosen = policy or _policy()
+    for label in labels:
+        session = PlatformSession(
+            org8=ORG_A,
+            platform="instagram",
+            label=label,
+            store=store,
+            budget=budget,
+            binder=binder,
+            flights=flights,
+            policy=chosen,
+            clock=clock,
+        )
+        registry.register(session)
+        # The binder asks the resolver with the store-safe id (':' -> '_').
+        resolver.mapping[session.account.replace(":", "_")] = f"proxy-{session.label}"
+    return Fleet(clock, store, budget, binder, flights, registry, resolver, Probe())
 
 
 # --------------------------------------------------------------------------- #
@@ -778,3 +840,149 @@ def test_platform_sessions_without_a_registered_account_allows_the_run() -> None
     assert decision.allowed
     assert decision.reason == "no_session"
     assert decision.lease is None
+
+
+# --------------------------------------------------------------------------- #
+# labeled accounts: several handovers on one platform
+# --------------------------------------------------------------------------- #
+
+
+def test_labels_are_normalized_to_one_canonical_form() -> None:
+    assert normalize_label("IG-A") == "ig-a"
+    assert normalize_label("  ig a  ") == "ig-a"
+    assert normalize_label("ig--b") == "ig-b"
+    assert normalize_label("") == DEFAULT_LABEL
+    assert normalize_label(None) == DEFAULT_LABEL
+
+
+def test_labels_are_bounded() -> None:
+    assert normalize_label("x" * 200) == "x" * MAX_LABEL_LEN
+
+
+def test_a_label_with_no_usable_characters_is_refused() -> None:
+    with pytest.raises(ValueError):
+        normalize_label("---")
+
+
+def test_the_default_label_keeps_the_legacy_account_id() -> None:
+    assert account_id(ORG_A, "instagram") == "aa11bb22:instagram"
+    assert account_id(ORG_A, "instagram", "default") == "aa11bb22:instagram"
+    assert account_id(ORG_A, "instagram", "IG-A") == "aa11bb22:instagram:ig-a"
+    assert account_id(ORG_A, "Instagram") == "aa11bb22:instagram"
+
+
+def test_two_accounts_of_one_platform_run_independently() -> None:
+    f = fleet("ig-a", "ig-b", policy=_policy(per_hour=2))
+    a, b = f.session("ig-a"), f.session("ig-b")
+
+    for _ in range(2):
+        decision = a.preflight(f.probe)
+        assert decision.allowed
+        decision.lease.release()
+    assert not a.preflight(f.probe).allowed  # A's hour is spent ...
+
+    allowed = b.preflight(f.probe)  # ... and B has its own window
+    assert allowed.allowed
+    allowed.lease.release()
+
+    assert len(f.store.events("sess:aa11bb22_instagram_ig-a:req")) == 2
+    assert len(f.store.events("sess:aa11bb22_instagram_ig-b:req")) == 1
+
+
+def test_one_paused_account_does_not_pause_the_other() -> None:
+    f = fleet("ig-a", "ig-b")
+    f.probe.response = CanaryResponse(status=429)
+    challenged = f.session("ig-a").preflight(f.probe)
+    assert not challenged.allowed
+    assert challenged.retry_after_s > 0
+
+    f.probe.response = CLEAN_ROBOTS
+    healthy = f.session("ig-b").preflight(f.probe)
+    assert healthy.allowed
+    healthy.lease.release()
+
+    again = f.session("ig-a").preflight(f.probe)
+    assert again.reason.startswith("paused:")
+    assert f.store.get("sess:aa11bb22_instagram_ig-b:pause") is None
+    assert len(f.probe.calls) == 2, "the paused account is not probed again"
+
+
+def test_proxy_binding_of_one_account_never_leaks_to_another() -> None:
+    f = fleet("ig-a", "ig-b")
+    a, b = f.session("ig-a"), f.session("ig-b")
+    proxy_a = a.binder.bind(a.account)
+    proxy_b = b.binder.bind(b.account)
+    assert proxy_a == "proxy-ig-a"
+    assert proxy_b == "proxy-ig-b"
+
+    f.resolver.mapping[a.account.replace(":", "_")] = "proxy-rotated"
+    assert f.binder.bind(a.account) == proxy_a  # a lying resolver cannot move A
+    assert f.binder.bind(b.account) == proxy_b
+
+
+def test_legacy_unlabeled_session_keeps_its_key_and_state() -> None:
+    clock = StepClock()
+    store = MemorySessionStore(clock)
+    binder = ProxyBinder(StaticResolver("proxy-a"), MemoryBindingStore())
+    flights = SingleFlight(MemoryLockStore(clock))
+    budget = AccountBudget(store, clock)
+    legacy = PlatformSession(
+        org8=ORG_A, platform="instagram", store=store, budget=budget,
+        binder=binder, flights=flights, policy=_policy(), clock=clock,
+    )
+    assert legacy.label == DEFAULT_LABEL
+    assert legacy.account == "aa11bb22:instagram"
+    assert binder.bind(legacy.account) == "proxy-a"
+
+    registry = PlatformSessions()
+    registry.register(legacy)
+    assert registry.get(ORG_A, "instagram") is legacy
+    assert registry.get(ORG_A, "instagram", "default") is legacy
+
+    # State written before labels existed is exactly the state this session reads.
+    store.set("sess:aa11bb22_instagram:pause", f"{clock.now + 500:.3f}", ttl_s=600)
+    store.set("sess:aa11bb22_instagram:pause_reason", "status:429", ttl_s=600)
+    refused = legacy.preflight(Probe())
+    assert not refused.allowed
+    assert refused.reason == "paused:status:429"
+
+
+def test_default_and_labeled_accounts_are_separate_slots() -> None:
+    f = fleet("ig-a")
+    legacy = PlatformSession(
+        org8=ORG_A, platform="instagram", store=f.store, budget=f.budget,
+        binder=f.binder, flights=f.flights, policy=f.session("ig-a").policy, clock=f.clock,
+    )
+    f.registry.register(legacy)
+    assert legacy.account == "aa11bb22:instagram"
+    assert f.session("ig-a").account == "aa11bb22:instagram:ig-a"
+    assert f.registry.get(ORG_A, "instagram", "default") is legacy
+    assert f.registry.labels(ORG_A, "instagram") == ("default", "ig-a")
+
+    decision = legacy.preflight(f.probe)
+    assert decision.allowed
+    decision.lease.release()
+    assert len(f.store.events("sess:aa11bb22_instagram:req")) == 1
+    assert f.store.events("sess:aa11bb22_instagram_ig-a:req") == ()
+
+
+def test_two_labels_that_normalize_alike_cannot_share_a_slot() -> None:
+    f = fleet("ig-a")
+    twin = PlatformSession(
+        org8=ORG_A, platform="instagram", label="IG A", store=f.store,
+        budget=f.budget, binder=f.binder, flights=f.flights,
+        policy=f.session("ig-a").policy, clock=f.clock,
+    )
+    with pytest.raises(ValueError):
+        f.registry.register(twin)
+
+
+def test_an_unknown_label_is_refused_instead_of_falling_back() -> None:
+    f = fleet("ig-a")
+    decision = f.registry.preflight(ORG_A, "instagram", f.probe, label="ig-b")
+    assert not decision.allowed
+    assert decision.reason == "no_session"
+    # The legacy lookup without a label still runs unguarded, as before.
+    legacy = f.registry.preflight(ORG_A, "instagram", f.probe)
+    assert legacy.allowed
+    assert legacy.reason == "no_session"

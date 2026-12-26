@@ -22,10 +22,33 @@ Log in **once**, by hand, on the VPS:
 3. Export the browser state as **storageState JSON** (preferred) or **cookie JSON**
    from the same profile.
 4. Submit it **once** through the credential form/API for that org, with
-   `kind = "platform_session"` and `label = <platform>` (for example `instagram`).
-   The API seals it with `CredentialVault.seal_credential` (AES-256-GCM, AAD
+   `kind = "platform_session"` and
+   `label = <platform>` for the first/default account or
+   `label = <platform>:<account-label>` for every additional login (for example
+   `instagram` and `instagram:ig-b`; see below). The API seals it with
+   `CredentialVault.seal_credential` (AES-256-GCM, AAD
    `org8|kind|credential_id|label|version`) before any row is written.
 5. Close the browser session. The cookie is now a sealed envelope, not a file.
+
+### Multiple accounts on one platform
+
+An org may hand over several logins of the same platform (two Instagram
+accounts, a personal and a business LinkedIn, ...). Each is a separate handover,
+a separate credential row and a separate `PlatformSession`, identified by a
+short **account label**:
+
+- `ig-a`, `ig-b`, `client-main` - lowercase, `[a-z0-9_-]`, at most 24 chars.
+  Labels are normalised (`IG A` -> `ig-a`), so use one canonical form per login.
+- Omitted or `default` is the legacy account. Its state keeps the pre-label key
+  (`org8:platform`), so an existing handover keeps its budget, proxy binding,
+  lock and pause after the upgrade.
+- Every non-default label gets its own key: `org8:platform:label`.
+
+The label is part of the vault AAD (through the credential `label`), so a sealed
+envelope for `instagram:ig-a` cannot be opened as `instagram:ig-b` even with a
+copy-pasted row. **Never reuse a label for a different login**: the label *is*
+the account identity for proxy binding, budgets and pauses. Retire an account by
+pausing it, and hand the replacement in under a new label.
 
 ### Accepted shape
 
@@ -63,10 +86,17 @@ platform genuinely needs localStorage, the vault limit must be raised deliberate
 
 ## 2. How the session is used
 
-The worker registers one `PlatformSession` per `(org8, platform)` in a
+The worker registers one `PlatformSession` per `(org8, platform, label)` in a
 `PlatformSessions` registry and drops it into `ctx.state["platform_sessions"]`.
 Tier2 only runs the preflight when that key exists - an org without a handover
 keeps the old behaviour, no extra request.
+
+Two labeled logins share the platform's *policy* and nothing else: each has its
+own proxy binding, sliding-window budget, warm-up counter, single-flight lock
+and pause state. One account being challenged or capped never stops the other.
+A request for a label that is not registered is refused (`no_session`) rather
+than silently falling back to the default account; the unlabeled legacy lookup
+still runs unguarded, as before.
 
 `PlatformSession.preflight()` checks, in order:
 
@@ -107,29 +137,37 @@ These are ceilings, not targets. A healthy burst is far below them.
 
 1. **One account = one session = one egress.** Never run the same account from two
    IPs, two machines or two browser profiles. The first proxy binding is permanent.
-2. **Never two bursts at once.** The second is refused, not queued.
-3. **Warm up.** A fresh session gets a fraction of the cap and one page per burst.
-4. **Obey the canary.** A challenge means stop. Never retry through a captcha or
+2. **One label = one login, forever.** Two logins of one platform get two labels
+   and two proxies; never reuse a label after a re-login or for a second person.
+3. **Never two bursts at once.** The second is refused, not queued.
+4. **Warm up.** A fresh session gets a fraction of the cap and one page per burst.
+5. **Obey the canary.** A challenge means stop. Never retry through a captcha or
    checkpoint, and never solve one automatically.
-5. **Read-only.** The burst may fetch and read a page. It may not post, like,
+6. **Read-only.** The burst may fetch and read a page. It may not post, like,
    follow, comment, DM or join.
-6. **Human hours.** Run in the account owner's daytime, on weekdays, with gaps.
-7. **No proxy rotation.** Sticky per account, always. No VPN toggling.
-8. **No parallel accounts** in one browser profile, and no sharing one session
+7. **Human hours.** Run in the account owner's daytime, on weekdays, with gaps.
+8. **No proxy rotation.** Sticky per account, always. No VPN toggling.
+9. **No parallel accounts** in one browser profile, and no sharing one session
    between orgs.
-9. **If challenged:** stop for the day. Ask the owner to log in again through the
-   UI and hand over a fresh session. A repeated challenge is a locked account, not
-   a retry problem.
+10. **If challenged:** stop for the day. Ask the owner to log in again through the
+    UI and hand over a fresh session. A repeated challenge is a locked account, not
+    a retry problem.
 
 ## 5. Ops reference
 
-- Vault: `kind = "platform_session"`, `label = <platform>`; sealed by
-  `CredentialVault` with the row identity in the AAD.
-- Store keys, with `account = <org8>:<platform>` (normalised to
+- Vault: `kind = "platform_session"`, `label = <platform>` (default account) or
+  `<platform>:<account-label>` (additional logins, e.g. `instagram:ig-b`); sealed
+  by `CredentialVault` with the row identity in the AAD.
+- Store keys, with `account = <org8>:<platform>[:<label>]` (normalised to
   `[A-Za-z0-9_.@-]`, so an instagram account reads
-  `sess:aa11bb22_instagram:req`):
+  `sess:aa11bb22_instagram:req` and its second login
+  `sess:aa11bb22_instagram_ig-b:req`):
   `sess:<account>:req` (run timestamps), `:runs`, `:pause`, `:pause_reason`,
-  `:challenge` (streak), `:flight` (single-flight lock, TTL 300 s).
+  `:challenge` (streak), `:flight` (single-flight lock, TTL 300 s). Unlabeled and
+  `default` sessions use the legacy two-part key.
+- Registry lookups: `PlatformSessions.get(org8, platform)` is the default
+  account; `get(org8, platform, "ig-b")` is the labeled one; `labels(...)` lists
+  them. An unregistered *named* label is refused with `no_session`.
 - Preflight reasons (machine tokens in job rows): `single_flight`, `min_gap`,
   `hour_cap`, `day_cap`, `paused:<reason>`, `status:429`, `marker:captcha`,
   `login_redirect`, `canary_unreachable:<Type>`, `canary_unwired`,

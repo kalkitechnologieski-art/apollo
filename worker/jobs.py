@@ -603,11 +603,12 @@ def _poll_sync(ctx: Mapping[str, Any], org8: str) -> dict[str, Any]:
 
 
 async def enrich_one(ctx: Mapping[str, Any], org8: str, job_id: str) -> dict[str, Any]:
-    """Claim, gate, and walk the five hops for one job.
+    """Claim, gate, and walk the five public hops for one job.
 
     The claim is ``FOR UPDATE SKIP LOCKED`` and commits immediately. Holding a row lock
-    across a 40-second subprocess would block the *next* worker on the same org, which is
-    the exact failure SKIP LOCKED was chosen to avoid.
+    across a budgeted public fetch would block the *next* worker on the same org, which
+    is the exact failure SKIP LOCKED was chosen to avoid. Enrichment reads public
+    pages and writes evidence; it never sends anything (Tap Law).
     """
     return await asyncio.to_thread(_enrich_sync, ctx, org8, job_id)
 
@@ -623,6 +624,11 @@ def _enrich_subject(tenant: db.TenantHandle, row: Mapping[str, Any]) -> dict[str
     The mapping happens in python rather than with ``AS`` because both names have to stay readable: the
     SQL keeps the DDL's, so ``scripts/verify-schema-drift.py`` can reconcile it against the schema, and
     the dict handed to the enricher keeps the enricher's.
+
+    The public chain additionally needs a *public URL to start from* (Hop 0
+    extracts the immutable UID from it), and ``osint_entities`` has no URL
+    column — the newest signal URLs are that starting point. Identifier
+    ``url`` rows are honoured too, newest first.
     """
     idents = tenant.query(
         f"SELECT id_type, id_value, platform FROM {tenant.schema}.osint_identifiers "
@@ -637,18 +643,201 @@ def _enrich_subject(tenant: db.TenantHandle, row: Mapping[str, Any]) -> dict[str
                     return str(rec["id_value"])
         return ""
 
-    return {
+    signals = tenant.query(
+        f"SELECT source_url FROM {tenant.schema}.osint_signals "
+        "WHERE org_id = %s AND entity_id = %s ORDER BY collected_at DESC LIMIT 5",
+        (tenant.org_id, str(row["id"])),
+    )
+    source_urls = [str(s["source_url"]) for s in signals if s.get("source_url")]
+    url_ident = first("url")
+    if url_ident and url_ident not in source_urls:
+        source_urls = [url_ident, *source_urls]
+
+    age_days: int | None = None
+    first_seen = row.get("first_seen_at")
+    if isinstance(first_seen, _dt.datetime):
+        seen = first_seen if first_seen.tzinfo else first_seen.replace(tzinfo=_dt.timezone.utc)
+        age_days = max(0, (clock.now_ist() - seen).days)
+
+    subject = {
         "id": str(row["id"]),
         "handle": first("handle", "im_id"),
         "business_name": row.get("company") or row.get("legal_name") or row.get("name") or "",
+        "company": row.get("company") or "",
         "contact_value": str(row.get("phone") or row.get("email") or first("phone", "email")),
         "district": row.get("city") or row.get("state") or "",
+        "city": row.get("city") or "",
+        "state": row.get("state") or "",
         "pin_code": row.get("pin_code") or "",
         "gstin": first("gstin"),
         "cin": first("registry_id"),
         "platform": row.get("source_platform") or "web",
         "entity_role": row.get("entity_role") or "consumer",
+        "name": row.get("name") or "",
+        "display_name": row.get("name") or "",
+        "website": row.get("website") or "",
+        "domain": row.get("domain") or "",
+        "phone": row.get("phone") or "",
+        "phone_e164": row.get("phone_e164") or "",
+        "email": row.get("email") or "",
+        "source_url": source_urls[0] if source_urls else "",
+        "source_urls": source_urls,
+        "is_business": bool(row.get("company") or row.get("website")
+                            or (row.get("source_platform") or "") == "gmb"),
     }
+    if age_days is not None:
+        subject["age_days"] = age_days
+    return subject
+
+
+def _enrich_searcher(settings: Mapping[str, Any]) -> Any:
+    """The SearXNG pivot seam for one job, or ``None`` (hop degrades honestly).
+
+    Precedence: an injected searcher (tests), an org-settings base URL, then
+    the worker environment (``SEARXNG_BASE_URL``). There is deliberately no
+    hard-coded docker-DNS default: an unconfigured pivot must record
+    ``searxng_not_configured``, not quietly spend a tick discovering that
+    ``searxng:8080`` does not resolve here.
+    """
+    injected = settings.get("searxng_searcher")
+    if injected is not None:
+        return injected
+    base = settings.get("searxng_base_url") or settings.get("searxng_url")
+    if base:
+        return enrich_mod.SearxPublicSearcher(str(base))
+    return enrich_mod.SearxPublicSearcher.from_env()
+
+
+def _bounded_or(value: Any, default: int, *, lo: int, hi: int) -> int:
+    try:
+        return validate.bounded_int(value, lo=lo, hi=hi)
+    except (validate.UnsafeInput, TypeError, ValueError):
+        return default
+
+
+def _persist_enrich_findings(
+    tenant: db.TenantHandle,
+    cctx: CollectContext,
+    org: str,
+    entity_id: str,
+    row: Mapping[str, Any],
+    subject: Mapping[str, Any],
+    result: enrich_mod.EnrichResult,
+) -> int:
+    """Write observed hop findings: provenance rows, NULL-only entity fills,
+    and contact identifiers. Returns the provenance count written.
+
+    Fills are ``COALESCE``-only: enrichment never overwrites a value the
+    collector already held. When the chain found a different email than the
+    row holds, both facts survive — the stored one on the entity, the found
+    one in its provenance row — which is the honest record.
+    """
+    fields = result.fields
+    written = 0
+    try:
+        platform = validate.platform(str(subject.get("platform") or row.get("source_platform") or "web"))
+    except validate.UnsafeInput:
+        platform = "web"
+    role = str(subject.get("entity_role") or "consumer")
+    if role not in ("consumer", "competitor", "bot", "suppressed"):
+        role = "consumer"
+
+    # -- entity NULL-fills (values only; contact values never logged) ------- #
+    updates: dict[str, Any] = {}
+
+    def _set(column: str, value: Any) -> None:
+        if value not in (None, ""):
+            updates[column] = value
+
+    email = str(fields.get("email") or "")
+    if email:
+        try:
+            _set("email", validate.email(email))
+        except validate.UnsafeInput:
+            pass
+    phone_e164 = ""
+    raw_phone = str(fields.get("phone_e164") or fields.get("phone") or "")
+    if raw_phone:
+        found = enrich_mod.validate_indian_mobile(raw_phone)
+        if found:
+            phone_e164 = found
+            _set("phone_e164", found)
+            _set("phone", found)
+    website = str(fields.get("website") or "")
+    if website:
+        try:
+            _set("website", validate.http_url(website)[:500])
+        except validate.UnsafeInput:
+            pass
+    domain = db.domain_of(str(fields.get("domain") or updates.get("website") or ""))
+    if domain:
+        _set("domain", domain)
+    _set("city", validate.free_text(str(fields.get("city") or fields.get("district") or ""), max_len=120) or None)
+    _set("state", validate.free_text(str(fields.get("state") or ""), max_len=120) or None)
+    pin = str(fields.get("pin_code") or "")
+    if pin:
+        try:
+            _set("pin_code", validate.pin_code(pin))
+        except validate.UnsafeInput:
+            pass
+    _set("company", validate.free_text(str(fields.get("company") or fields.get("business_name") or ""),
+                                        max_len=200) or None)
+    for column in ("lat", "lng"):
+        value = fields.get(column)
+        if isinstance(value, (int, float)) and -180 <= float(value) <= 180:
+            _set(column, round(float(value), 6))
+    if updates:
+        assignments = ", ".join(f"{column} = COALESCE({column}, %s)" for column in updates)
+        try:
+            tenant.execute(
+                f"UPDATE {tenant.schema}.osint_entities SET {assignments} "
+                f"WHERE id = %s AND org_id = %s",
+                (*updates.values(), entity_id, tenant.org_id),
+            )
+        except Exception as exc:  # noqa: BLE001 - findings persistence must not fail the job
+            cctx.note("enrich_entity_update_failed", kind=type(exc).__name__)
+
+    # -- identifiers (natural join keys; validated at the db boundary) ------ #
+    for id_type, value in (("email", updates.get("email")), ("phone", phone_e164 or None),
+                           ("domain", domain or None)):
+        if not value:
+            continue
+        try:
+            db.upsert_identifier(tenant, entity_id=entity_id, id_type=id_type,
+                                 value=str(value), platform=platform)
+        except Exception as exc:  # noqa: BLE001
+            cctx.note("enrich_identifier_failed", kind=type(exc).__name__)
+
+    # -- one provenance row per hop that actually observed something -------- #
+    for hop in result.hops:
+        if hop.outcome is not Outcome.OK or not hop.findings:
+            continue
+        source_url = str(hop.findings.get("source_url") or hop.source_url or "") or None
+        rows_to_write: list[tuple[str, SourceTier, str | None]] = [
+            (enrich_mod.HOP_FIELD_NAME.get(hop.hop, "identity"), hop.source_tier, source_url)
+        ]
+        if hop.hop == 4 and fields.get("email_candidates"):
+            best = fields["email_candidates"][0]
+            if isinstance(best, Mapping):
+                try:
+                    tier = SourceTier(str(best.get("source_tier") or "cross_match"))
+                except ValueError:
+                    tier = SourceTier.CROSS_MATCH
+                rows_to_write.append(("email", tier, str(best.get("source_url") or "") or None))
+        if hop.hop == 5 and phone_e164:
+            rows_to_write.append(("phone", hop.source_tier, source_url))
+        for field_name, tier, url in rows_to_write:
+            try:
+                prov = build_provenance(
+                    org8=org, source_tier=tier, collected_tier=TIER0, platform=platform,
+                    entity_role=role, role_reason=f"enrich_hop{hop.hop}:{hop.name}"[:120],
+                    source_url=url, observed_at="",
+                )
+                db.add_provenance(tenant, entity_id=entity_id, prov=prov, field_name=field_name)
+                written += 1
+            except Exception as exc:  # noqa: BLE001 - a bad row never sinks the whole job
+                cctx.note("enrich_provenance_failed", hop=hop.name, kind=type(exc).__name__)
+    return written
 
 
 def _enrich_sync(ctx: Mapping[str, Any], org8: str, job_id: str) -> dict[str, Any]:
@@ -676,8 +865,8 @@ def _enrich_sync(ctx: Mapping[str, Any], org8: str, job_id: str) -> dict[str, An
         if not db.mark_running(tenant, jid):
             return {"job_id": jid, "status": "already_running"}
         entities = tenant.query(
-            f"SELECT id, name, legal_name, company, source_platform, phone, email, pin_code, city, state, "
-            "entity_role, enrichment_stage "
+            f"SELECT id, name, legal_name, company, source_platform, phone, phone_e164, email, "
+            "website, domain, pin_code, city, state, entity_role, enrichment_stage, first_seen_at "
             f"FROM {tenant.schema}.osint_entities WHERE id = %s AND org_id = %s LIMIT 1",
             (str(job["entity_id"]), tenant.org_id),
         )
@@ -689,13 +878,35 @@ def _enrich_sync(ctx: Mapping[str, Any], org8: str, job_id: str) -> dict[str, An
         # theoretical, and re-asking for the browser that just got us killed is the bug.
         ceiling = validate.bounded_int(job.get("tier", TIER0), lo=0, hi=3, field="tier")
         cursor = enrich_mod.EnrichCursor.from_json(job.get("cursor_json"))
+        # The DB hop column is written per completed hop; cursor_json can lag
+        # a kill by one hop. Resume from the *further* of the two so a killed
+        # job restarts at its hop, never back at hop 1.
+        cursor.resume_floor(_bounded_or(job.get("hop"), 1, lo=1, hi=5))
         enricher = enrich_mod.Enricher(
-            consent={"contact_reverse": tenancy.contact_lookup_opted_in(settings)}, clock=rt.clock_fn
+            consent={"contact_reverse": tenancy.contact_lookup_opted_in(settings)},
+            clock=rt.clock_fn,
+            searcher=_enrich_searcher(settings),
+            hop_budget_ms=_bounded_or(settings.get("enrich_hop_budget_ms"),
+                                      enrich_mod.HOP_BUDGET_MS, lo=1000, hi=300_000),
+            max_search_queries=_bounded_or(settings.get("enrich_max_search_queries"), 2, lo=0, hi=4),
         )
-        result = enricher.run(_enrich_subject(tenant, entities[0]), cctx, cursor, max_tier=ceiling)
+        subject = _enrich_subject(tenant, entities[0])
+        result = enricher.run(subject, cctx, cursor, max_tier=ceiling)
         peak = max((h.cost.ram_peak_mb for h in result.hops), default=0)
         if result.outcome is Outcome.MEMORY:
             reported = peak or int(rt.runner.mem_max_tier2_mb)
+            # Persist the cursor *on* the hop it died on before re-queueing:
+            # mark_sniped_oom has no cursor parameter, and without this the
+            # retry restarts at hop 1 and re-pays every upstream fetch.
+            try:
+                tenant.execute(
+                    f"UPDATE {tenant.schema}.enrichment_jobs SET cursor_json = %s, hop = %s "
+                    "WHERE id = %s AND org_id = %s",
+                    (result.cursor.to_json(),
+                     max(1, min(enrich_mod.HOP_COUNT, result.cursor.hop)), jid, tenant.org_id),
+                )
+            except Exception as exc:  # noqa: BLE001 - the re-queue below still matters more
+                cctx.note("enrich_cursor_persist_failed", kind=type(exc).__name__)
             db.mark_sniped_oom(
                 tenant,
                 jid,
@@ -715,14 +926,41 @@ def _enrich_sync(ctx: Mapping[str, Any], org8: str, job_id: str) -> dict[str, An
                 (tenant.org_id, jid, hop.hop, hop.name, hop.outcome.value, hop.reason[:200],
                  hop.cost.elapsed_ms, hop.cost.tool_calls, hop.cost.ram_peak_mb, hop.source_tier.value),
             )
+        lead_score = _bounded_or(result.fields.get("lead_score"), 0, lo=0, hi=100)
+        provenance_written = 0
+        try:
+            provenance_written = _persist_enrich_findings(
+                tenant, cctx, org, str(job["entity_id"]), entities[0], subject, result
+            )
+        except Exception as exc:  # noqa: BLE001 - persistence failure must not strand the job
+            cctx.note("enrich_persist_failed", kind=type(exc).__name__)
         db.finish_job(tenant, jid, entity_id=str(job["entity_id"]), stage=result.stage,
-                      cursor_json=cursor.to_json(), ram_peak_mb=peak)
+                      cursor_json=result.cursor.to_json(), ram_peak_mb=peak)
+        # Record where the chain stopped and how contactable the lead now is.
+        # priority is the job-row home for the 0-100 lead score: consumer_score
+        # stays the gate's number and must not be overwritten by enrichment.
+        try:
+            tenant.execute(
+                f"UPDATE {tenant.schema}.enrichment_jobs SET hop = %s, priority = %s "
+                "WHERE id = %s AND org_id = %s",
+                (max(1, min(enrich_mod.HOP_COUNT, result.cursor.hop)), lead_score, jid, tenant.org_id),
+            )
+        except Exception as exc:  # noqa: BLE001
+            cctx.note("enrich_hop_persist_failed", kind=type(exc).__name__)
         return {
             "job_id": jid,
             "status": result.outcome.value,
             "stage": result.stage,
             "hops": [h.name for h in result.hops],
             "ram_peak_mb": peak,
+            "lead_score": lead_score,
+            "lead_band": str(result.fields.get("lead_band") or ""),
+            "provenance_written": provenance_written,
+            "found": {
+                "email": bool(result.fields.get("email")),
+                "phone": bool(result.fields.get("phone_e164")),
+                "website": bool(result.fields.get("website")),
+            },
         }
     finally:
         keyspace.release_job_lock(org, jid)

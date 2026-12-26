@@ -108,6 +108,12 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_entities` (
   -- actually resolves.
   lat              DECIMAL(9,6) NULL,
   lng              DECIMAL(9,6) NULL,
+  -- Geocode resolution stamped by geodata/backfill_geocode.py (see 005):
+  -- pin_exact (95) > city (70) > state (50) from collectors/geocode.py.
+  -- NULL = not (yet) geocoded; pre-existing coordinates are never
+  -- reclassified by the backfill.
+  geo_level        VARCHAR(16)  CHARACTER SET ascii COLLATE ascii_bin NULL,
+  geo_confidence   TINYINT UNSIGNED NULL,
   industry         VARCHAR(120) NULL,
   employee_count   INT UNSIGNED NULL,
   source_platform  VARCHAR(32)  CHARACTER SET ascii COLLATE ascii_bin NULL,
@@ -177,6 +183,15 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_entities` (
   -- count it in the live totals the owner reads as revenue.
   CONSTRAINT chk_entity_lat CHECK (lat IS NULL OR (lat BETWEEN -90 AND 90)),
   CONSTRAINT chk_entity_lng CHECK (lng IS NULL OR (lng BETWEEN -180 AND 180)),
+  CONSTRAINT chk_entity_geo_level CHECK (
+    geo_level IS NULL OR geo_level IN ('pin_exact','city','state')
+  ),
+  CONSTRAINT chk_entity_geo_confidence CHECK (
+    geo_confidence IS NULL OR geo_confidence BETWEEN 0 AND 100
+  ),
+  CONSTRAINT chk_entity_geo_pair CHECK (
+    (lat IS NULL AND lng IS NULL) OR (lat IS NOT NULL AND lng IS NOT NULL)
+  ),
   CONSTRAINT chk_entity_pin CHECK (
     pin_code IS NULL OR pin_code REGEXP '^[1-9][0-9]{5}$'
   ),
@@ -309,6 +324,13 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_signals` (
   rating_stars  DECIMAL(2,1) NULL,
   job_title     VARCHAR(180) NULL,
   salary_band   VARCHAR(100) NULL,
+  -- Denormalised from the entity by geodata/backfill_geocode.py (see 005):
+  -- a signal's place is its entity's place. /map/signals still reads the
+  -- entity columns; the aggregate groups these directly.
+  lat            DECIMAL(9,6) NULL,
+  lng            DECIMAL(9,6) NULL,
+  geo_level      VARCHAR(16)  CHARACTER SET ascii COLLATE ascii_bin NULL,
+  geo_confidence TINYINT UNSIGNED NULL,
   -- The blueprint's de-duplication key: one platform, one entity, one URL
   -- is one signal, however many times a poll walks past it.
   --
@@ -336,7 +358,18 @@ CREATE TABLE IF NOT EXISTS `{{SCHEMA}}`.`osint_signals` (
   ),
   CONSTRAINT chk_signal_kind CHECK (CHAR_LENGTH(TRIM(signal_kind)) BETWEEN 1 AND 48),
   CONSTRAINT chk_signal_map_type CHECK (signal_type IN ('comment','review','hiring')),
-  CONSTRAINT chk_signal_rating CHECK (rating_stars IS NULL OR rating_stars BETWEEN 1.0 AND 5.0)
+  CONSTRAINT chk_signal_rating CHECK (rating_stars IS NULL OR rating_stars BETWEEN 1.0 AND 5.0),
+  CONSTRAINT chk_signal_lat CHECK (lat IS NULL OR (lat BETWEEN -90 AND 90)),
+  CONSTRAINT chk_signal_lng CHECK (lng IS NULL OR (lng BETWEEN -180 AND 180)),
+  CONSTRAINT chk_signal_geo_level CHECK (
+    geo_level IS NULL OR geo_level IN ('pin_exact','city','state')
+  ),
+  CONSTRAINT chk_signal_geo_confidence CHECK (
+    geo_confidence IS NULL OR geo_confidence BETWEEN 0 AND 100
+  ),
+  CONSTRAINT chk_signal_geo_pair CHECK (
+    (lat IS NULL AND lng IS NULL) OR (lat IS NOT NULL AND lng IS NOT NULL)
+  )
 ) ENGINE=InnoDB ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8
   DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 

@@ -51,7 +51,7 @@ async def _pump(request: Request, svc: Any, org8: str, subs: list[Any]) -> Async
     readers = [asyncio.create_task(_read(sub, out)) for sub in subs]
     deadline = time.monotonic() + svc.settings.sse_max_seconds
     beat = svc.settings.sse_heartbeat_s
-    yield f"retry: {RETRY_MS}\n\n"
+    yield f"retry: {RETRY_MS}\n\nevent: heartbeat\ndata: {json.dumps({'ts': int(time.time()), 'org8': org8}, separators=(',', ':'))}\n\n"
     try:
         while time.monotonic() < deadline:
             if await request.is_disconnected():
@@ -59,7 +59,7 @@ async def _pump(request: Request, svc: Any, org8: str, subs: list[Any]) -> Async
             try:
                 event, payload = await asyncio.wait_for(out.get(), timeout=beat)
             except asyncio.TimeoutError:
-                yield f": ka {int(time.time())}\n\n"
+                yield f"event: heartbeat\ndata: {json.dumps({'ts': int(time.time())}, separators=(',', ':'))}\n\n"
                 continue
             if payload is None:
                 continue
@@ -135,7 +135,7 @@ async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | Non
     reader = asyncio.create_task(_read_signal(sub, out))
     deadline = time.monotonic() + svc.settings.sse_max_seconds
     beat = svc.settings.sse_heartbeat_s
-    yield f"retry: {RETRY_MS}\n\n"
+    yield f"retry: {RETRY_MS}\n\nevent: heartbeat\ndata: {json.dumps({'ts': int(time.time())}, separators=(',', ':'))}\n\n"
     try:
         while time.monotonic() < deadline:
             if await request.is_disconnected():
@@ -143,7 +143,7 @@ async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | Non
             try:
                 payload = await asyncio.wait_for(out.get(), timeout=beat)
             except asyncio.TimeoutError:
-                yield f": ka {int(time.time())}\n\n"
+                yield f"event: heartbeat\ndata: {json.dumps({'ts': int(time.time())}, separators=(',', ':'))}\n\n"
                 continue
             if not payload:
                 continue
@@ -164,6 +164,13 @@ async def _pump_map(request: Request, svc: Any, sub: Any, *, platform: str | Non
             body["email_ready"] = contact.email_ready
             body["wa_ready"] = contact.wa_ready
             body["contact_badge"] = contact.badge
+            body.setdefault("pulse_tier", "sonar")
+            try:
+                sc = int(body.get("score") or 0)
+            except (TypeError, ValueError):
+                sc = 0
+            body.setdefault("urgency", "HOT" if (sc >= 80 or contact.tier == "DUAL_GOLD") else ("WARM" if sc >= 60 else "COLD"))
+            body.setdefault("source_label", str(body.get("signal_kind") or body.get("signal_type") or "Live Signal").replace("_", " ").title())
             yield f"event: signal_dot\ndata: {json.dumps(body, separators=(',', ':'), default=str)}\n\n"
     finally:
         reader.cancel()

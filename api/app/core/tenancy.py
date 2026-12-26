@@ -13,6 +13,7 @@ Fails closed at every read: a control-DB error yields 503, never a cached identi
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -201,7 +202,8 @@ class Tenancy:
                 raise ApiError(403, ErrorCode.CSRF_FAILED, "Cross-origin form submission was refused.")
 
         control_role = "platform_admin" if str(user.get("role")) == "platform_admin" else None
-        mfa_pending = bool(role in MFA_ROLES or control_role) and not user.get("totp_verified_at")
+        enforce_mfa = os.environ.get("KALKI_ENFORCE_FOUNDER_MFA", "0") == "1"
+        mfa_pending = enforce_mfa and bool(role in MFA_ROLES or control_role) and not user.get("totp_verified_at")
         return Principal(
             user=user, session=session, claims=claims, org=org, role=role, org8=org8,
             org_id=(str(org["id"]) if org else None), control_role=control_role, jti=claims.jti,

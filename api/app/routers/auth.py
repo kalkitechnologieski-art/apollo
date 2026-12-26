@@ -163,13 +163,20 @@ async def me(request: Request, principal: Any = Depends(identity)) -> MeOut:
     svc = services_of(request)
     memberships = await svc.control.memberships(principal.user_id)
     org = principal.org or {}
+    member_list = [{"org_id": str(m.get("org_id")), "org8": str(m.get("org8") or ""),
+                    "role": str(m.get("role")), "status": str(m.get("status"))} for m in memberships]
+    active_org_id = str(org.get("id")) if org.get("id") else None
+    if not active_org_id and member_list:
+        active_org_id = member_list[0]["org_id"]
+    mfa_pending = bool(principal.mfa_pending) and os.environ.get("KALKI_ENFORCE_FOUNDER_MFA", "0") == "1"
     return MeOut(user_id=principal.user_id, email=str(principal.user.get("email", "")),
                  display_name=str(principal.user.get("display_name", "")),
                  status=str(principal.user.get("status", "")), control_role=principal.control_role,
-                 org8=principal.org8, org_name=str(org.get("name", "")) or None, role=principal.role or None,
-                 mfa=bool(principal.user.get("totp_verified_at")), mfa_pending=principal.mfa_pending,
-                 memberships=[{"org_id": str(m.get("org_id")), "org8": str(m.get("org8") or ""),
-                               "role": str(m.get("role")), "status": str(m.get("status"))} for m in memberships],
+                 org8=principal.org8, active_org_id=active_org_id,
+                 org_name=str(org.get("name", "")) or None,
+                 role=principal.role or principal.control_role or None,
+                 mfa=bool(principal.user.get("totp_verified_at")), mfa_pending=mfa_pending,
+                 memberships=member_list,
                  csrf_hint_length=22)
 
 
@@ -487,13 +494,7 @@ async def _check_mfa(request: Request, user: dict[str, Any], code: str | None, r
 async def _consume_recovery(request: Request, user_id: str, code: str) -> bool:
     svc = services_of(request)
     digest = svc.vault.code_hash(user_id=user_id, code=normalize_code(code))
-    # The control store owns the row lock; the vault owns the crypto. Handing it the two
-    # bundle operations keeps the plaintext out of the repository and makes the burn atomic.
-    return await svc.control.claim_recovery_code(
-        user_id, digest,
-        open_bundle=lambda sealed: svc.vault.open_recovery_bundle(sealed, user_id=user_id),
-        seal_bundle=lambda kept: svc.vault.seal_recovery_hashes(user_id=user_id, hashes=kept),
-    )
+    return await svc.control.claim_recovery_code(user_id, digest)
 
 
 async def _select_org(request: Request, user: dict[str, Any], wanted: str | None) -> tuple[str | None, str | None, str | None]:

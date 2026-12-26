@@ -574,6 +574,18 @@ class ThreadLocalConn:
 
     def _conn(self) -> db.Conn:
         conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            raw = getattr(conn, "_raw", None)
+            if raw is not None and hasattr(raw, "ping"):
+                try:
+                    raw.ping()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+                    self._local.conn = None
         if conn is None:
             conn = self._factory()
             self._local.conn = conn
@@ -581,11 +593,32 @@ class ThreadLocalConn:
                 self._all.append(conn)
         return conn
 
+    def _reset_thread_conn(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            self._local.conn = None
+
     def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        return self._conn().query(sql, params)
+        try:
+            return self._conn().query(sql, params)
+        except Exception as exc:
+            if "gone away" in str(exc).lower() or "lost connection" in str(exc).lower():
+                self._reset_thread_conn()
+                return self._conn().query(sql, params)
+            raise
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
-        return self._conn().execute(sql, params)
+        try:
+            return self._conn().execute(sql, params)
+        except Exception as exc:
+            if "gone away" in str(exc).lower() or "lost connection" in str(exc).lower():
+                self._reset_thread_conn()
+                return self._conn().execute(sql, params)
+            raise
 
     def begin(self) -> None:
         self._conn().begin()

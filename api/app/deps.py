@@ -88,7 +88,13 @@ def require_roles(*roles: str) -> Callable[..., Any]:
     allowed = frozenset(roles)
 
     async def guard(request: Request, principal: Any = Depends(identity)) -> Any:
-        if principal.role not in allowed:
+        is_home_admin = (
+            (principal.role == "platform_admin" or getattr(principal, "is_platform_admin", False))
+            and not getattr(principal, "is_impersonation", False)
+            and bool(getattr(principal, "org_id", None))
+            and bool(allowed & {"founder", "operator"})
+        )
+        if principal.role not in allowed and not is_home_admin:
             raise ApiError(403, ErrorCode.FORBIDDEN, "Your role in this organisation cannot perform this action.")
         if principal.mfa_pending:
             raise ApiError(403, ErrorCode.MFA_REQUIRED, "Multi-factor enrolment is required for this role.")

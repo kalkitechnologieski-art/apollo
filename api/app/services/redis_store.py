@@ -48,6 +48,7 @@ class RedisSide:
     def __init__(self, url: str, *, client: Any = None) -> None:
         self._url = url
         self._client = client
+        self._pubsub_client: Any = client
         self._own = client is None
 
     async def start(self) -> None:
@@ -57,14 +58,20 @@ class RedisSide:
             self._client = aioredis.from_url(self._url, decode_responses=True,
                                              max_connections=16, socket_connect_timeout=2,
                                              socket_timeout=2, health_check_interval=30)
+            self._pubsub_client = aioredis.from_url(self._url, decode_responses=True,
+                                                    max_connections=16, socket_connect_timeout=2,
+                                                    socket_timeout=None, health_check_interval=15)
 
     async def stop(self) -> None:
-        if self._client is not None and self._own:
-            closer = getattr(self._client, "aclose", None) or getattr(self._client, "close", None)
-            if closer is not None:
-                result = closer()
-                if hasattr(result, "__await__"):
-                    await result
+        if self._own:
+            for cli in (self._pubsub_client, self._client):
+                if cli is not None:
+                    closer = getattr(cli, "aclose", None) or getattr(cli, "close", None)
+                    if closer is not None:
+                        result = closer()
+                        if hasattr(result, "__await__"):
+                            await result
+            self._pubsub_client = None
             self._client = None
 
     @property
@@ -134,7 +141,7 @@ class RedisSide:
             return 0
 
     def subscribe(self, channel_name: str) -> "RedisSubscription":
-        return RedisSubscription(self.client, channel_name)
+        return RedisSubscription(self._pubsub_client or self.client, channel_name)
 
 
 class RedisSubscription:
@@ -144,12 +151,12 @@ class RedisSubscription:
         self._pubsub: Any = None
 
     async def messages(self) -> AsyncIterator[dict[str, Any]]:
-        from redis import asyncio as aioredis  # noqa: PLC0415
-
         self._pubsub = self._client.pubsub(ignore_subscribe_messages=True)
         try:
-            await self._pubsub.subscribe(**{self.channel: lambda _m: None})
+            await self._pubsub.subscribe(self.channel)
             async for message in self._pubsub.listen():
+                if not isinstance(message, dict) or message.get("type") != "message":
+                    continue
                 data = message.get("data")
                 if not data:
                     continue

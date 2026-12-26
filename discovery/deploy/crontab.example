@@ -1,3 +1,4 @@
-# Minimal, low-impact 24/7 schedule: every 6 hours, <= 40 requests per run.
-# Install with: crontab -e   (paste the line below)
-15 0,6,12,18 * * * cd /opt/kalki/discovery && /usr/bin/python3 run.py --niche all --source all --max-queries 20 --budget 40 >> out/cron.log 2>&1
+# Kalki discovery hourly chain: SearXNG run.py + keyless lanes.py + ingest.py.
+# Semicolons (not &&) so one stage's empty/error run never blocks the others;
+# the whole chain stays flock-guarded. Install with: crontab -e (paste the line below)
+7 * * * * flock -n /tmp/kalki-discovery.lock bash -c "cd /opt/kalki/discovery && python3 run.py --niche all --source all --max-queries 20 --budget 40; python3 lanes.py --niche all --source all --budget 27; python3 ingest.py --org8 m30ke1f5 --since 48h" >> /var/log/kalki-discovery.log 2>&1  # kalki-discovery
