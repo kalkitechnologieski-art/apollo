@@ -49,6 +49,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -686,7 +687,8 @@ def process_and_store(
 
     with conn.cursor() as cur:
         for sig in signals:
-            combined = f"{sig.get('headline','')} {sig.get('body','')}"
+            raw_combined = f"{sig.get('headline','')} {sig.get('body','')}"
+            combined = unicodedata.normalize("NFKC", raw_combined)
             email, dns_mx, wa, carrier, website = _extract_contacts(combined)
             verdict = evaluate_scenarios(
                 combined,
@@ -694,9 +696,17 @@ def process_and_store(
                 has_email=bool(email),
                 has_wa=bool(wa),
             )
-            if verdict.entity_role == "suppressed":
+            role = verdict.entity_role
+            if role == "suppressed":
                 stats["noise_dropped"] += 1
                 continue
+            # Catch fancy-font FB/social self-promo ads (pricing flyers, Pt./pandit promos, vendor contact ads)
+            if role == "consumer" and re.search(
+                r"\b(2d\s+vastu\s+plan|3d\s+(?:interior|floor\s+plan|elevation)|₹\s*\d{3,5}\s*/?-|pt\.\s+[a-z]+|vasthu\s+designer|builder\s+contact|contact\s*[-:]\s*[6-9]\d{9}|our\s+services\s+include|book\s+your\s+(?:slot|consultation))\b",
+                combined,
+                re.I,
+            ) and not re.search(r"\b(i need|looking for|can someone|please suggest|help me|pls help)\b", combined, re.I):
+                role = "competitor"
 
             pin, city, state, lat, lng = geocoder.resolve(combined)
             score = max(int(sig.get("base_score") or 65), verdict.intent_score)
@@ -704,7 +714,7 @@ def process_and_store(
                 score = min(100, score + 8)
             if wa:
                 score = min(100, score + 10)
-            score = 0 if verdict.entity_role == "competitor" else min(100, score)
+            score = 0 if role == "competitor" else min(100, score)
 
             # Bounded OSINT pivots on high-intent consumer handles/emails (Reddit & YouTube).
             osint_notes: list[str] = []
@@ -712,7 +722,7 @@ def process_and_store(
             enola_urls: list[str] = []
             holehe_hits = 0
             handle = str(sig.get("handle") or "").strip()
-            if verdict.entity_role == "consumer" and pivots_left > 0 and sig["platform"] in ("reddit", "youtube") and handle:
+            if role == "consumer" and pivots_left > 0 and sig["platform"] in ("reddit", "youtube") and handle:
                 pivots_left -= 1
                 enola_urls = _run_enola_pivot(handle, timeout_s=10.0)
                 if enola_urls:
@@ -725,7 +735,7 @@ def process_and_store(
                     stats["socialscan_hits"] += 1
                     osint_notes.append("socialscan:" + ",".join(sc_hits[:3]))
 
-            if verdict.entity_role == "consumer" and email and pivots_left > 0 and score >= 72:
+            if role == "consumer" and email and pivots_left > 0 and score >= 72:
                 pivots_left -= 1
                 holehe_hits = _run_holehe_count(email, timeout_s=12.0)
                 if holehe_hits > 0:
@@ -739,7 +749,7 @@ def process_and_store(
             occ_dt = datetime.fromtimestamp(int(sig.get("occurred_at") or time.time()), tz=timezone.utc).strftime(
                 "%Y-%m-%d %H:%M:%S.000"
             )
-            notes = f"[{verdict.primary_scenario_id}] {verdict.primary_label} | {sig['headline'][:240]}"
+            notes = f"[{verdict.primary_scenario_id}] {verdict.primary_label} | {unicodedata.normalize('NFKC', sig['headline'])[:240]}"
             if osint_notes:
                 notes += f" | [{' ; '.join(osint_notes)}]"
 
@@ -785,7 +795,7 @@ def process_and_store(
                   last_seen_at = NOW(3)
                 """,
                 (
-                    entity_id, org_id, verdict.entity_role, sig["name"][:180],
+                    entity_id, org_id, role, unicodedata.normalize("NFKC", sig["name"])[:180],
                     email, wa, wa, website,
                     city, state, pin, lat, lng, sig.get("niche", "demand")[:120], sig["platform"][:32],
                     score, stage, notes[:500], custom_fields, dedupe_hash,
@@ -802,13 +812,14 @@ def process_and_store(
                 """,
                 (
                     signal_id, org_id, entity_id, sig["platform"][:32], sig["signal_kind"][:48],
-                    sig["signal_type"][:16], sig["source_url"][:500], sig["headline"][:280],
-                    sig["body"][:4000], occ_dt, lat, lng, "district" if lat is not None else None,
+                    sig["signal_type"][:16], sig["source_url"][:500],
+                    unicodedata.normalize("NFKC", sig["headline"])[:280],
+                    combined[:4000], occ_dt, lat, lng, "district" if lat is not None else None,
                     70 if lat is not None else None,
                 ),
             )
             if cur.rowcount == 1:
-                if verdict.entity_role == "competitor":
+                if role == "competitor":
                     stats["rivals_routed"] += 1
                     continue
                 stats["stored"] += 1
