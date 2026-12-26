@@ -106,6 +106,7 @@ export class SignalStream {
     if (this.filtersState.platform !== 'all') qs.set('platform', this.filtersState.platform);
     if (this.filtersState.signalType !== 'all') qs.set('signal_type', this.filtersState.signalType);
     if (this.filtersState.minScore > 0) qs.set('min_score', String(this.filtersState.minScore));
+    if (this.filtersState.strictBoth) qs.set('strict_both', 'true');
     const query = qs.toString();
     return `${this.baseUrl}/stream/map${query ? `?${query}` : ''}`;
   }
@@ -135,6 +136,7 @@ export class SignalStream {
       platform: next.platform || 'all',
       signalType: next.signalType,
       minScore: Number.isFinite(next.minScore) ? next.minScore : 0,
+      strictBoth: Boolean(next.strictBoth),
     };
     if (sameFilters(this.filtersState, normalized)) return;
     const previousUrl = this.url();
@@ -182,6 +184,11 @@ export class SignalStream {
     source.addEventListener('signal_dot', (raw) => {
       if (source !== this.source) return;
       this.handleFrame(raw);
+    });
+    source.addEventListener('heartbeat', () => {
+      if (source !== this.source) return;
+      this.lastEventAt = Date.now();
+      if (this.state !== 'open') this.setState('open');
     });
     this.startWatchdog();
   }

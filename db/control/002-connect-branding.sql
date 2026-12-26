@@ -152,3 +152,8 @@ CREATE TABLE IF NOT EXISTS industry_catalogue (
   CONSTRAINT chk_catalogue_platforms_shape CHECK (JSON_VALID(platforms_json))
 ) ENGINE=InnoDB ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8
   DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+
+-- Least-privilege runtime grants for kalki_api matching 001-control.sql.
+GRANT SELECT, INSERT, UPDATE ON `kalki_control`.`connect_flows` TO 'kalki_api'@'%';
+GRANT SELECT ON `kalki_control`.`industry_catalogue` TO 'kalki_api'@'%';
+

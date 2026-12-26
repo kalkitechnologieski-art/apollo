@@ -136,10 +136,26 @@ describe('popup escaping (XSS)', () => {
   });
 
   it('renders a normal popup with a source link', () => {
-    const html = signalPopupHtml(dot({ signal_id: 'a' }));
+    const html = signalPopupHtml(
+      dot({
+        signal_id: 'a',
+        contact_tier: 'DUAL_GOLD',
+        contact_badge: 'DUAL GOLD',
+        urgency: 'HOT',
+        source_label: 'YouTube Buyer Comment',
+        city: 'Indore',
+        state: 'MP',
+        scenario_id: 'AST-01',
+        scenario_label: 'Active kundli consultation ask',
+      }),
+    );
     expect(html).toContain('Rohit Sharma');
     expect(html).toContain('https://instagram.com/p/abc');
-    expect(html).toContain('Open lead');
+    expect(html).toContain('Open dossier');
+    expect(html).toContain('DUAL GOLD');
+    expect(html).toContain('HOT');
+    expect(html).toContain('AST-01');
+    expect(html).toContain('Indore, MP');
   });
 });
 

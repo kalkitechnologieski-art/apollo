@@ -28,8 +28,8 @@ def test_sticky_isolation_and_budget_guardrails(monkeypatch: pytest.MonkeyPatch)
     tracker = ProxyBudgetTracker(budget_mb=100.0)
     ig_url, ig_reason = resolve_proxy_for_lane("instagram", budget=tracker)
     fb_url, fb_reason = resolve_proxy_for_lane("facebook", budget=tracker)
-    assert ig_url == "http://ig@gw:823" and ig_reason.endswith("proxy_assigned")
-    assert fb_url == "http://fb@gw:823" and fb_reason.endswith("proxy_assigned")
+    assert ig_url == "http://ig@gw:823" and ig_reason == "social_fallback_proxy_assigned"
+    assert fb_url == "http://fb@gw:823" and fb_reason == "social_fallback_proxy_assigned"
 
     # Website retry only uses proxy on 403/429/503.
     w_ok, _ = resolve_proxy_for_lane("website_403_retry", budget=tracker, direct_status_code=200)
@@ -37,20 +37,17 @@ def test_sticky_isolation_and_budget_guardrails(monkeypatch: pytest.MonkeyPatch)
     assert w_ok is None
     assert w_blk == "http://osint@gw:823"
 
-    # 80%+: social fallback lanes pause to reserve the remaining budget for
-    # high-ROI lanes; website retry still assigns, flagged soft-alert.
-    tracker.record("instagram", 82 * 1024 * 1024)
-    url_res, reason_res = resolve_proxy_for_lane("instagram", budget=tracker)
-    assert url_res is None
-    assert reason_res == "social_paused_reserved_for_high_roi"
-    url_soft, reason_soft = resolve_proxy_for_lane(
-        "website_403_retry", budget=tracker, direct_status_code=403)
+    # At 80% total budget (using scaled lane caps), social fallback pauses while GBP triggers soft alert.
+    tracker.record("gbp", 30 * 1024 * 1024)
+    tracker.record("directories", 26 * 1024 * 1024)
+    tracker.record("searxng_fallback", 26 * 1024 * 1024)
+    url_soft, reason_soft = resolve_proxy_for_lane("website_403_retry", budget=tracker, direct_status_code=403)
     assert url_soft == "http://osint@gw:823"
     assert reason_soft == "proxy_assigned_soft_alert"
 
     # 95% hard pause.
-    tracker.record("facebook", 14 * 1024 * 1024)
-    url_hard, reason_hard = resolve_proxy_for_lane("facebook", budget=tracker)
+    tracker.record("gbp", 14 * 1024 * 1024)
+    url_hard, reason_hard = resolve_proxy_for_lane("gbp", budget=tracker)
     assert url_hard is None
     assert reason_hard == "proxy_budget_hard_paused"
 

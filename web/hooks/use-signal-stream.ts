@@ -23,7 +23,7 @@ export function useSignalStream(filters: MapFilters): UseSignalStreamResult {
   const [state, setState] = useState<SignalStreamState>('connecting');
   const [dots, setDots] = useState<LiveDotState>(EMPTY_LIVE_STATE);
   const streamRef = useRef<SignalStream | null>(null);
-  const filtersKey = `${filters.platform}|${filters.signalType}|${filters.minScore}`;
+  const filtersKey = `${filters.platform}|${filters.signalType}|${filters.minScore}|${filters.strictBoth ? 1 : 0}`;
 
   useEffect(() => {
     setDots(EMPTY_LIVE_STATE);
