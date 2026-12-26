@@ -92,6 +92,9 @@ async def signals(principal: Any = Depends(identity), repo: TenantRepo = Depends
 _SOURCE_LABELS: dict[str, str] = {
     "youtube_comment": "YouTube Buyer Comment",
     "reddit_ask": "Reddit Active Ask",
+    "quora_question": "Quora Buyer Question",
+    "linkedin_demand": "LinkedIn B2B Demand",
+    "fb_group_demand": "Facebook Group Demand",
     "telegram_demand": "Telegram Demand",
     "ats_hiring": "Active Company Hiring",
     "gbp_pain_review": "Low-Rating Pain Lead",
