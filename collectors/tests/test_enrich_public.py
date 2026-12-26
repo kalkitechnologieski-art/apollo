@@ -642,3 +642,70 @@ def test_worker_enrich_resumes_at_db_hop(builder, runtime):
     # Cursor persisted on finish points past hop 3, not back at hop 1.
     finish_writes = [p for s, p in tenant.writes if "enrichment_jobs" in s and "cursor_json" in s]
     assert finish_writes
+
+
+# --------------------------------------------------------------------------- #
+# Wave-7: socid layer, Cloudflare-email decode, GSTIN checksum scoring
+# --------------------------------------------------------------------------- #
+
+
+def _fake_page(text, url="https://acmevastu.in/contact", status=200):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(text=text, final_url=url, url=url, status=status)
+
+
+def test_gstin_checksum_scores_valid_and_invalid() -> None:
+    from collectors.enrich import gstin_checksum_ok, validate_gstin
+
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    base14 = "22AAAAA0000A1Z"
+    total, factor = 0, 2
+    for ch in reversed(base14):
+        prod = chars.index(ch) * factor
+        total += prod // 36 + prod % 36
+        factor = 1 if factor == 2 else 2
+    valid = base14 + chars[(36 - total % 36) % 36]
+    flipped = base14 + ("0" if valid[-1] != "0" else "1")
+    # shape validation stays permissive (by design); checksum scores confidence
+    assert validate_gstin(valid) == valid
+    assert validate_gstin(flipped) == flipped
+    assert gstin_checksum_ok(valid) is True
+    assert gstin_checksum_ok(flipped) is False
+
+
+def test_socid_fields_merge_additively(monkeypatch) -> None:
+    monkeypatch.setattr(
+        enrich_mod, "_socid_extract",
+        lambda raw, url: {"fullname": "Asha Verma", "about": "Vastu consultant, Indore",
+                          "uid": "U123", "links": ["https://example.com/asha"]})
+    enricher = Enricher()
+    page = _fake_page(
+        '<html><head><meta property="og:title" content="Asha V">'
+        '<meta property="og:description" content="Consultant"></head>'
+        "<body>Vastu consultant in Indore.</body></html>",
+        url="https://acmevastu.in/asha")
+    findings = enricher._parse_profile_page(page, {"platform": "web"})
+    assert findings["socid"]["uid"] == "U123"
+    assert findings["external_uid"] == "U123"
+    assert any("example.com/asha" in u for u in findings["profile_urls"])
+
+
+def test_socid_absent_is_transparent(monkeypatch) -> None:
+    monkeypatch.setattr(enrich_mod, "_socid_extract", lambda raw, url: {})
+    enricher = Enricher()
+    page = _fake_page("<html><head><title>Clinic</title></head><body>text</body></html>")
+    findings = enricher._parse_profile_page(page, {"platform": "web"})
+    assert "socid" not in findings
+
+
+def test_cloudflare_email_decoded_into_candidates() -> None:
+    key = 0x2A
+    plain = "asha@acmevastu.in"  # personal local; role locals (hello@) are rejected by design
+    cf_hex = f"{key:02x}" + "".join(f"{ord(c) ^ key:02x}" for c in plain)
+    page = _fake_page(
+        f'<html><body><a href="/cdn-cgi/l/email-protection#{cf_hex}">mail</a></body></html>')
+    findings: dict = {}
+    Enricher()._merge_business_page(findings, page, {})
+    emails = [str(c.get("email")) for c in findings.get("email_candidates") or ()]
+    assert plain in emails

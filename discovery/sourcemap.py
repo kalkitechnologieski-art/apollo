@@ -97,6 +97,7 @@ TELEGRAM_CHANNELS: dict[str, tuple[str, ...]] = {
     "vastu": ("indore",),
     "astrology": (),
     "tech_saas": ("founders", "yourstoryofficial", "ProductManagement"),
+    "real_estate": (),
 }
 TELEGRAM_TEMPLATE = "https://t.me/s/{channel}"
 
@@ -121,6 +122,7 @@ ATS_BOARDS: tuple[dict, ...] = (
 #: than guessing IDs -- a wrong UC... id silently harvests a stranger's feed.
 YOUTUBE_CHANNEL_IDS: dict[str, tuple[str, ...]] = {niche: () for niche in NICHES}
 YOUTUBE_TEMPLATE = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+MAHARERA_TEMPLATE = "https://www.maharera.maharashtra.gov.in/projects-search-result?page={page}"
 
 #: Direct fetching of these platforms is deliberately out of scope: their
 #: public web shells are login-walled (collectors/sessions.py classifies such
@@ -224,6 +226,21 @@ SOURCES: tuple[SourceSpec, ...] = (
               "(YOUTUBE_CHANNEL_IDS is empty). Add verified UC... ids per niche to "
               "enable; never invent channel IDs. Parser is implemented and tested.",
     ),
+    SourceSpec(
+        id="maharera_listing",
+        kind="maharera_listing",
+        platforms=("other",),
+        niches=("real_estate",),
+        cadence_s=86400,
+        budget_cap=2,
+        pacing_s=2.0,
+        template=MAHARERA_TEMPLATE,
+        parser="lanes.parse_maharera_listing",
+        notes="MahaRERA public register listing (SSR cards): regno/project/promoter "
+              "company/district/pincode + Maps coords, detail link-out only. "
+              "Promoter contact PII is never extracted. Listing changes slowly; "
+              "daily cadence, pages 1-2 per run.",
+    ),
 )
 
 SOURCE_BY_ID: dict[str, SourceSpec] = {s.id: s for s in SOURCES}
@@ -231,7 +248,7 @@ SOURCE_BY_ID: dict[str, SourceSpec] = {s.id: s for s in SOURCES}
 #: Parser names lanes.py implements for the keyless kinds (extension point).
 LANE_PARSERS: frozenset[str] = frozenset(
     {"lanes.parse_rss_feed", "lanes.parse_telegram_preview",
-     "lanes.parse_ats_json", "lanes.parse_youtube_rss"}
+     "lanes.parse_ats_json", "lanes.parse_youtube_rss", "lanes.parse_maharera_listing"}
 )
 
 

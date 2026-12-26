@@ -1567,6 +1567,36 @@ class Enricher:
                 findings["pin_code"] = validate.pin_code(pin.group(0))
             except validate.UnsafeInput:
                 pass
+        socid = _socid_extract(raw, final)
+        if socid:
+            scalars = {k: v for k, v in socid.items()
+                       if isinstance(v, (str, int, float)) and str(v).strip()}
+            if scalars:
+                findings["socid"] = {k: validate.free_text(str(v), max_len=200)
+                                     for k, v in list(scalars.items())[:20]}
+            display_socid = socid.get("fullname") or socid.get("name") or socid.get("display_name")
+            if display_socid and not findings.get("display_name"):
+                cleaned = _clean_display_name(str(display_socid), str(handle) if handle else "")
+                if cleaned:
+                    findings["display_name"] = cleaned
+            bio_socid = socid.get("about") or socid.get("bio") or socid.get("description")
+            if bio_socid and not findings.get("bio"):
+                findings["bio"] = validate.free_text(str(bio_socid), max_len=1000)
+            uid_socid = socid.get("uid") or socid.get("id")
+            if uid_socid:
+                findings["external_uid"] = validate.free_text(str(uid_socid), max_len=100)
+            links_socid = (socid.get("links") or socid.get("urls")
+                           or socid.get("website_url") or socid.get("website"))
+            if isinstance(links_socid, str):
+                links_socid = [links_socid]
+            if isinstance(links_socid, (list, tuple)):
+                merged_links = list(findings.get("profile_urls") or [])
+                for link in links_socid:
+                    canon_link = canonical_url(str(link))
+                    if canon_link and canon_link not in merged_links:
+                        merged_links.append(canon_link)
+                if merged_links:
+                    findings["profile_urls"] = merged_links[:10]
         return findings
 
     # -- Hop 2: identity pivots ---------------------------------------------- #
@@ -1703,6 +1733,9 @@ class Enricher:
             if raw_gstin:
                 try:
                     findings[key] = check(raw_gstin)
+                    checksum_ok = gstin_checksum_ok(findings[key])
+                    findings["gstin_checksum"] = "valid" if checksum_ok else "invalid"
+                    ctx.note("gstin_checksum_valid" if checksum_ok else "gstin_checksum_invalid")
                 except validate.UnsafeInput:
                     ctx.note("registry_gstin_refused")
         cin = str(entity.get("cin") or "")
@@ -1737,6 +1770,24 @@ class Enricher:
             fetched_any = True
             findings.setdefault("source_url", page.final_url or target)
             self._merge_business_page(findings, page, info)
+            # Contact/about-page following (bounded, same Tier0 seam): the
+            # homepage rarely carries the inbox; site_enricher owns link choice.
+            try:
+                from collectors.site_enricher import _find_contact_links  # noqa: PLC0415
+            except Exception:  # noqa: BLE001 - enrichment must never hard-fail here
+                _find_contact_links = None  # type: ignore[assignment]
+            if _find_contact_links is not None:
+                for link in _find_contact_links(page.final_url or target, page.text or "", limit=2):
+                    if self._expired(started):
+                        break
+                    try:
+                        cpage = fetch_public_page(ctx, link, platform=platform or "web")
+                    except (FetchError, FetchRefused):
+                        continue
+                    if cpage.status >= 400 or detect_auth_wall(cpage.status, cpage.final_url, cpage.text):
+                        continue
+                    fetched_any = True
+                    self._merge_business_page(findings, cpage, info)
         # Geo from a validated PIN (local index only; no network).
         pin = findings.get("pin_code") or info.get("pin_code")
         index = ctx.settings.get("pin_index")
@@ -1792,6 +1843,8 @@ class Enricher:
             for candidate in _GSTIN_SEARCH_RE.findall(raw.upper()):
                 try:
                     findings["gstin"] = validate_gstin(candidate)
+                    findings["gstin_checksum"] = (
+                        "valid" if gstin_checksum_ok(findings["gstin"]) else "invalid")
                     break
                 except validate.UnsafeInput:
                     continue
@@ -1804,8 +1857,18 @@ class Enricher:
             if canon:
                 findings["website"] = canon
                 findings["domain"] = _host_of(canon).removeprefix("www.")
+        cf_extra: list[tuple[str, str, str]] = []
+        try:
+            from collectors.site_enricher import decode_cf_email  # noqa: PLC0415
+            for cf_hex in re.findall(r'(?:data-cfemail="|/cdn-cgi/l/email-protection#)([0-9a-fA-F]{6,})', raw):
+                decoded_cf = decode_cf_email(cf_hex)
+                if decoded_cf:
+                    cf_extra.append((decoded_cf, page.final_url or page.url or "", "cross_match"))
+        except Exception:  # noqa: BLE001 - CF decode is additive only
+            cf_extra = []
         cands = extract_email_candidates(
-            [((page.final_url or page.url), raw, "cross_match", "page")], entity_info=info)
+            [((page.final_url or page.url), raw, "cross_match", "page")],
+            extra_addresses=cf_extra, entity_info=info)
         if cands:
             existing = list(findings.get("email_candidates") or [])
             seen = {str(c.get("email")) for c in existing if isinstance(c, Mapping)}
@@ -1847,6 +1910,49 @@ MCA_RE = re.compile(r"^[UO][0-9]{5}[A-Z]{2}[0-9]{4}(?:[A-Z]{3}|[A-Z][0-9]{2})[0-
 #: Unanchored variants for finding registry keys inside fetched page text.
 _GSTIN_SEARCH_RE = re.compile(r"(?<![A-Z0-9])[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z](?![A-Z0-9])")
 _MCA_SEARCH_RE = re.compile(r"(?<![A-Z0-9])[UO][0-9]{5}[A-Z]{2}[0-9]{4}(?:[A-Z]{3}|[A-Z][0-9]{2})[0-9]{6}(?![A-Z0-9])")
+
+
+def _socid_extract(raw: str, final_url: str) -> dict[str, Any]:
+    """Guarded socid-extractor pass over already-fetched HTML (never fetches).
+
+    Returns {} when the package is absent or no scheme extracts anything ?
+    additive only; the generic meta/article parse stays authoritative.
+    """
+    try:
+        from socid_extractor import extract as _socid_impl  # noqa: PLC0415 - lazy optional dep
+    except Exception:  # noqa: BLE001 - optional dependency, degrade silently
+        return {}
+    try:
+        out = _socid_impl(raw, request_url=final_url)
+    except Exception:  # noqa: BLE001 - parser must never break enrichment
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
+_GSTIN_CHECK_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def gstin_checksum_ok(value: Any) -> bool:
+    """Mod-36 check-digit score for a shape-valid GSTIN (never a rejection).
+
+    Standard GSTIN algorithm: over the first 14 characters right-to-left,
+    code(point) * alternating factor (2,1,...), sum of (product//36 +
+    product%36); check char = (36 - total%36) % 36 mapped through 0-9A-Z.
+    Shape validation stays in validate_gstin; this only scores confidence.
+    """
+    text = re.sub(r"[\s-]+", "", str(value or "")).upper()
+    if len(text) != 15:
+        return False
+    total = 0
+    factor = 2
+    for ch in reversed(text[:14]):
+        idx = _GSTIN_CHECK_CHARS.find(ch)
+        if idx < 0:
+            return False
+        prod = idx * factor
+        total += prod // 36 + prod % 36
+        factor = 1 if factor == 2 else 2
+    return _GSTIN_CHECK_CHARS[(36 - (total % 36)) % 36] == text[14]
 
 
 def validate_gstin(value: Any) -> str:

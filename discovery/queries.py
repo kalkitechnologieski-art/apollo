@@ -46,6 +46,13 @@ NICHES: dict[str, dict] = {
         "cities": ["Indore", "Bangalore"],
         "subreddits": ["SaaS", "developersIndia"],
     },
+    "real_estate": {
+        "core": "real estate",
+        "roles": ["new residential projects", "residential projects booking",
+                  "real estate developers projects"],
+        "cities": ["Pune", "Mumbai", "Thane", "Nagpur"],
+        "subreddits": ["pune", "realestateindia"],
+    },
 }
 
 SOURCES: tuple[str, ...] = (

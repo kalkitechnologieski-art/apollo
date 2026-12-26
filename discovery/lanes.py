@@ -15,6 +15,7 @@ fetched_at, exactly like run.py does for SearXNG results.
 """
 
 from __future__ import annotations
+import re
 
 import argparse
 import json
@@ -279,6 +280,85 @@ def parse_ats_json(body, *, kind: str, slug: str = "", company: str = "",
     return out
 
 
+
+
+_MAHARERA_REGNO_RE = re.compile(r"#\s*(P\d{11,})")
+
+
+def _clean_html_text(fragment: str) -> str:
+    import html as _html_lib
+
+    text = re.sub(r"<[^>]+>", " ", fragment or "")
+    return re.sub(r"\s+", " ", _html_lib.unescape(text)).strip()
+
+
+def parse_maharera_listing(body, *, source_id: str = "maharera_listing",
+                           max_items: int = 20) -> list[dict]:
+    """Parse MahaRERA SSR listing cards into raw records (listing-only).
+
+    Card shape (verified live 2026-12-26): regno in ``<p class="p-0"># P?</p>``,
+    project in ``<h4 class="title4"><strong>``, promoter company in
+    ``<p class="darkBlue bold ">``, Maps coords + locality text in the
+    listingList, District/Pincode label-value pairs, and the public detail
+    href (maharerait ?/public/project/view/<id>). Promoter phone/email/PAN
+    are deliberately never extracted. Malformed/absent markup yields [].
+    """
+    if isinstance(body, (bytes, bytearray)):
+        text = bytes(body).decode("utf-8", "replace")
+    else:
+        text = body or ""
+    if not text.strip():
+        return []
+    out: list[dict] = []
+    matches = list(_MAHARERA_REGNO_RE.finditer(text))
+    for i, m in enumerate(matches):
+        if len(out) >= max_items:
+            break
+        end = matches[i + 1].start() if i + 1 < len(matches) else m.start() + 3500
+        chunk = text[m.start():end]
+        proj_m = re.search(r'<h4 class="title4"><strong>(.*?)</strong>', chunk, re.S)
+        project = _clean_html_text(proj_m.group(1)) if proj_m else ""
+        if not project:
+            continue
+        regno = m.group(1)
+        prom_m = re.search(r'<p class="darkBlue bold[^"]*">(.*?)</p>', chunk, re.S)
+        promoter = _clean_html_text(prom_m.group(1)) if prom_m else ""
+        dist_m = re.search(r'District</div>\s*<p>(.*?)</p>', chunk, re.S)
+        district = _clean_html_text(dist_m.group(1)) if dist_m else ""
+        pin_m = (re.search(r'Pincode</div>\s*<p>(\d{6})</p>', chunk)
+                 or re.search(r"\b([1-9][0-9]{5})\b", chunk))
+        pin = pin_m.group(1) if pin_m else ""
+        detail_m = re.search(r'href="(https://maharerait\.maharashtra\.gov\.in/public/project/view/\d+)"', chunk)
+        coords_m = re.search(r"query=(-?\d+\.\d+),(-?\d+\.\d+)", chunk)
+        url = (detail_m.group(1) if detail_m else
+               f"https://www.maharera.maharashtra.gov.in/projects-search-result?regno={regno}")
+        snippet = f"Real estate project {project} ({regno})"
+        if promoter:
+            snippet += f" by {promoter}"
+        if district:
+            snippet += f", {district}"
+        if pin:
+            snippet += f" {pin}"
+        snippet += " - MahaRERA registered project"
+        rec: dict = {
+            "url": url,
+            "title": project,
+            "content": snippet,
+            "snippet": snippet,
+            "engine": source_id,
+            "score": 1.0,
+            "published_at": None,
+            "company": promoter,
+            "district": district,
+            "pin_code": pin,
+        }
+        if coords_m:
+            rec["lat"] = float(coords_m.group(1))
+            rec["lng"] = float(coords_m.group(2))
+        out.append(rec)
+    return out
+
+
 def records_from_raw(raws, seen, *, niche, source, city, query, fetched_at,
                      max_items=20, lane_url="", extra_by_url=None) -> list[dict]:
     """Normalize raw parser output into the discovery JSONL record shape.
@@ -304,7 +384,7 @@ def records_from_raw(raws, seen, *, niche, source, city, query, fetched_at,
         })
         if raw.get("published_at"):
             rec["published_at"] = raw["published_at"]
-        for key in ("job_title", "company", "ats_kind", "location", "channel"):
+        for key in ("job_title", "company", "ats_kind", "location", "channel", "pin_code", "district"):
             if raw.get(key):
                 rec[key] = raw[key]
         if extra_by_url and rec["canonical_url"] in extra_by_url:
@@ -461,6 +541,11 @@ def build_plan(niches, source_ids, *, city_override=None) -> list[LaneRequest]:
                                             city=city, query=f"{board['kind']}:{board['slug']}",
                                             ats_kind=board["kind"], ats_slug=board["slug"],
                                             company=board.get("company", "")))
+            elif spec.kind == "maharera_listing":
+                for page in range(1, spec.budget_cap + 1):
+                    reqs.append(LaneRequest(spec.id, niche,
+                                            sm.MAHARERA_TEMPLATE.format(page=page),
+                                            city=city, query=f"page={page}"))
             elif spec.kind == "youtube_rss":
                 for cid in sm.YOUTUBE_CHANNEL_IDS[niche]:
                     reqs.append(LaneRequest(spec.id, niche,
@@ -492,6 +577,8 @@ def parse_body(req: LaneRequest, body, *, max_items: int) -> list[dict]:
     if spec.kind == "ats_boards":
         return parse_ats_json(body, kind=req.ats_kind, slug=req.ats_slug,
                               company=req.company, source_id=req.source_id, max_items=max_items)
+    if spec.kind == "maharera_listing":
+        return parse_maharera_listing(body, source_id=req.source_id, max_items=max_items)
     if spec.kind == "youtube_rss":
         return parse_youtube_rss(body, source_id=req.source_id, max_items=max_items)
     return []

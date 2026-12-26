@@ -204,7 +204,7 @@ class PlanTest(unittest.TestCase):
             self.assertLessEqual(n, sm.get_source(sid).budget_cap, sid)
         self.assertEqual(counts["reddit_rss"], 6)
         self.assertEqual(counts["ats_boards"], len(sm.ATS_BOARDS))
-        self.assertEqual(sum(counts.values()), 27)  # GN 12 + reddit 6 + telegram 4 + ats 5
+        self.assertEqual(sum(counts.values()), 29)  # GN 12 + reddit 6 + telegram 4 + ats 5 + maharera 2
 
     def test_ats_only_runs_for_tech_saas(self):
         plan = build_plan(("vastu",), ["ats_boards"])
@@ -215,6 +215,45 @@ class PlanTest(unittest.TestCase):
 
     def test_searxng_never_in_lane_plan(self):
         self.assertEqual(build_plan(tuple(sm.NICHES), ["searxng_dorks"]), [])
+
+
+MAHARERA_HTML = """<div class="row shadow p-3 mb-5 bg-body rounded">
+<div class="col-xl-4"><p class="p-0"># P50500000005</p>
+<h4 class="title4"><strong>GREEN CITY 3</strong></h4>
+<p class="darkBlue bold ">GREEN SPACE INFRA VENTURES</p>
+<ul class="listingList"><li><a href="https://www.google.com/maps/search/?api=1&amp;query=21.017065,79.058966"> Nagpur (Rural) </a></li></ul></div>
+<div class="col-xl-6"><div class="greyColor">Pincode</div><p>441108</p>
+<div class="greyColor">District</div><p>Nagpur</p></div>
+<div class="col-xl-2"><a href="https://maharerait.maharashtra.gov.in/public/project/view/1">View Details</a></div>
+</div>"""
+
+
+class MahareraLaneTest(unittest.TestCase):
+    def test_parse_maharera_listing_extracts_card(self):
+        recs = lanes.parse_maharera_listing(MAHARERA_HTML)
+        self.assertEqual(len(recs), 1)
+        rec = recs[0]
+        self.assertEqual(rec["title"], "GREEN CITY 3")
+        self.assertEqual(rec["company"], "GREEN SPACE INFRA VENTURES")
+        self.assertEqual(rec["district"], "Nagpur")
+        self.assertEqual(rec["pin_code"], "441108")
+        self.assertEqual(rec["url"],
+                         "https://maharerait.maharashtra.gov.in/public/project/view/1")
+        self.assertIn("P50500000005", rec["snippet"])
+        self.assertIn("Real estate", rec["snippet"])
+        self.assertAlmostEqual(rec["lat"], 21.017065, places=5)
+
+    def test_maharera_plan_only_for_real_estate(self):
+        plan = build_plan(("real_estate",), ["maharera_listing"])
+        self.assertEqual(len(plan), 2)  # pages 1..budget_cap
+        self.assertTrue(all(r.source_id == "maharera_listing" for r in plan))
+        self.assertEqual(build_plan(("vastu",), ["maharera_listing"]), [])
+
+    def test_parse_body_dispatches_maharera(self):
+        req = build_plan(("real_estate",), ["maharera_listing"])[0]
+        recs = lanes.parse_body(req, MAHARERA_HTML, max_items=5)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["engine"], "maharera_listing")
 
 
 if __name__ == "__main__":

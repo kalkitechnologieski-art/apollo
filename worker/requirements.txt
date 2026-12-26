@@ -48,6 +48,12 @@ pyarrow==21.0.0              # parquet metadata checks (magic + codec)
 # --- stdlib-adjacent helpers ----------------------------------------------------- #
 python-dotenv==1.1.1         # dev only reads .env; the container gets real env vars
 
+# --- structured profile parsing ------------------------------------------------- #
+# socid-extractor: scheme-aware structured fields (uid/name/bio/links) from
+# already-fetched Tier0 HTML in enrich Hop 2. Guarded import ? absence degrades
+# to the generic meta/article parse; it never fetches on our behalf here.
+socid-extractor==0.1.2
+
 # --- deliberately absent --------------------------------------------------------- #
 # torch / torchvision / transformers and every other deep-learning framework
 #       -> the gate runs a quantised ONNX graph; see rule 1 above
