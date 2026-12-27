@@ -1799,12 +1799,46 @@ class Enricher:
                         findings.setdefault(key, value)
             except Exception as exc:  # noqa: BLE001 - geocoder is best-effort
                 ctx.note("enrich_geo_failed", kind=type(exc).__name__)
+        if not findings.get("phone_e164") and not self._expired(started):
+            self._gmaps_fill(findings, entity, info, ctx)
         contact_keys = [k for k in ("phone_e164", "website", "domain", "address", "pin_code",
                                     "opening_hours", "gstin", "cin", "lat", "lng") if findings.get(k)]
         if not contact_keys:
             reason = "no_business_contact_page" if not fetched_any else "no_public_business_contacts"
             return findings, reason, Outcome.EMPTY, findings.get("source_url")
         return findings, "", Outcome.OK, findings.get("source_url")
+
+    def _gmaps_fill(self, findings: dict[str, Any], entity: Mapping[str, Any],
+                    info: Mapping[str, Any], ctx: CollectContext) -> None:
+        """Maps fast-mode fill for website-less businesses (one CDP render max)."""
+        try:
+            from collectors import gmaps_fast  # noqa: PLC0415 - lazy optional browser path
+        except Exception:  # noqa: BLE001 - enrichment must never hard-fail here
+            return
+        name = str(entity.get("company") or info.get("company")
+                   or entity.get("display_name") or info.get("display_name")
+                   or entity.get("name") or "").strip()
+        city = str(entity.get("city") or info.get("city") or "").strip()
+        query = " ".join(part for part in (name.replace("_", " "), city) if part).strip()
+        if len(query) < 3 or not name:
+            return
+        try:
+            pick = gmaps_fast.pick_best(gmaps_fast.search_businesses(query), name)
+        except Exception:  # noqa: BLE001 - browser path is best-effort only
+            return
+        if not pick:
+            return
+        if pick.get("phone_e164") and not findings.get("phone_e164"):
+            findings["phone_e164"] = pick["phone_e164"]
+            findings["phone"] = pick["phone_e164"]
+        if pick.get("name") and not findings.get("business_name"):
+            findings["business_name"] = pick["name"]
+        if pick.get("address") and not findings.get("address"):
+            findings["address"] = pick["address"]
+        if pick.get("opening_hours") and not findings.get("opening_hours"):
+            findings["opening_hours"] = pick["opening_hours"]
+        findings["gmaps_match"] = str(pick.get("name") or "")
+        ctx.note("gmaps_fast_filled")
 
     def _merge_business_page(self, findings: dict[str, Any], page: FetchedPage,
                              info: Mapping[str, Any]) -> None:

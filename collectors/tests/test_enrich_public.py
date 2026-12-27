@@ -709,3 +709,21 @@ def test_cloudflare_email_decoded_into_candidates() -> None:
     Enricher()._merge_business_page(findings, page, {})
     emails = [str(c.get("email")) for c in findings.get("email_candidates") or ()]
     assert plain in emails
+
+
+def test_business_without_website_fills_phone_via_gmaps(monkeypatch):
+    from collectors import gmaps_fast
+
+    hits = [{"name": "Shree Traders", "phone_e164": "+919876543210",
+             "address": "12 MG Road", "opening_hours": "Open ? Closes 9 PM",
+             "rating": 4.9, "reviews": 110, "category": "Trader"}]
+    monkeypatch.setattr(gmaps_fast, "search_businesses", lambda q, **k: hits)
+    entity = base_entity(
+        platform="gmb", handle="shree-traders",
+        source_url="https://maps.example/place/shree-traders", is_business=True)
+    entity["company"] = "Shree Traders"
+    result = Enricher(searcher=FakeSearcher()).run(entity, make_ctx(http=FakeHttp()))
+    hop5 = [h for h in result.hops if h.name == "business_contacts"][0]
+    assert hop5.outcome is Outcome.OK
+    assert hop5.findings["phone_e164"] == "+919876543210"
+    assert hop5.findings["gmaps_match"] == "Shree Traders"

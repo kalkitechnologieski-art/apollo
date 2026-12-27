@@ -152,6 +152,7 @@ GET/PUT /org/settings  GET/PUT /org/brand  GET/POST /org/credentials  DELETE /or
 GET   /taps  POST /taps/{id}/approve  POST /taps/{id}/reject        (the Tap Law surface)
 POST  /leads/{id}/suppress     (blacklist and restore: the `suppression_reason` the outreach gate reads)
 GET   /map/india  (PIN geocoder + live counts)   GET /map/signals   GET /stream/map (live signal-dot SSE)
+GET    /map/aggregate
 ```
 
 Industry and connector surface (the parts that make "many industries, one build" true):
@@ -197,6 +198,8 @@ GET    /org/invites                  the invite list behind the console's People
 GET    /enrich/jobs                  the console's enrichment queue; §5 has the two POSTs but no read
 GET    /ops/counters                 the console's daily funnel; /ops/health reports state, not counts
 GET    /ops/demand-analytics
+GET    /ops/notifications            POST /ops/notifications/read
+POST   /ops/notifications/ai-status  (instant AI status, number-guarded)
 GET    /plans                        the plan catalogue the admin console offers on approval
 ```
 

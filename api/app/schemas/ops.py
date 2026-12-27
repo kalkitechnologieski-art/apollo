@@ -206,6 +206,35 @@ class OpsCounterDay(Strict):
     crm_written: int = Field(default=0, ge=0)
 
 
+class NotificationOut(Strict):
+    id: str
+    kind: str
+    title_hi: str
+    body_hi: str
+    prime: bool = False
+    read: bool = False
+    created_at: int = 0
+
+
+class NotificationsPage(Strict):
+    items: list[NotificationOut]
+    unread: int = 0
+
+
+class NotificationReadRequest(Strict):
+    all: bool = True
+    ids: list[str] = Field(default_factory=list)
+
+
+class AiStatusOut(Strict):
+    id: str
+    title_hi: str
+    body_hi: str
+    source: str
+    prime: bool = False
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
 class DemandBucket(Strict):
     key: str
     count: int
@@ -356,6 +385,23 @@ class MapSignalOut(Strict):
     carrier: str | None = None
     identity_score: int = 0
     enrichment_stage: int = 0
+
+
+class MapBucketOut(Strict):
+    city: str
+    state: str | None = None
+    lat: float | None = None
+    lng: float | None = None
+    count: int
+    latest_at: int = 0
+    by_kind: dict[str, int] = Field(default_factory=dict)
+
+
+class MapAggregateOut(Strict):
+    hours: int
+    generated_at: int
+    total: int
+    buckets: list[MapBucketOut]
 
 
 class MapSignalsOut(Strict):

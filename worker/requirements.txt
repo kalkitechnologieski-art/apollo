@@ -53,6 +53,8 @@ python-dotenv==1.1.1         # dev only reads .env; the container gets real env 
 # already-fetched Tier0 HTML in enrich Hop 2. Guarded import ? absence degrades
 # to the generic meta/article parse; it never fetches on our behalf here.
 socid-extractor==0.1.2
+# CDP client for rendered Maps fetch in collectors/gmaps_fast.py (Steel browser).
+websockets==17.4
 
 # --- deliberately absent --------------------------------------------------------- #
 # torch / torchvision / transformers and every other deep-learning framework

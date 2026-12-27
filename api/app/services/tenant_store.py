@@ -28,6 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Sequence
 
 from app.core.db import Db, epoch_to_dt, to_epoch, utcnow
+from app.core.db import to_epoch
 from app.core.errors import ApiError, ErrorCode
 from app.services.contactable_map_gate import sql_contactable_clause
 
@@ -160,13 +161,37 @@ COUNTER_UPSERT = "INSERT INTO daily_counters (org_id, counter_date, channel, sen
 
 DEMAND_FUNNEL = "SELECT 'captured' AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
                 "UNION ALL SELECT 'geocoded', COUNT(*) FROM osint_signals WHERE org_id = %s AND collected_at >= %s AND lat IS NOT NULL " \
-                "UNION ALL SELECT 'enriched', COUNT(*) FROM osint_entities WHERE org_id = %s AND last_enriched_at IS NOT NULL " \
-                "UNION ALL SELECT 'contactable', COUNT(*) FROM osint_entities WHERE org_id = %s AND (COALESCE(email,'') <> '' OR COALESCE(phone_e164,'') <> '' OR COALESCE(whatsapp_e164,'') <> '') " \
-                "UNION ALL SELECT 'hot', COUNT(*) FROM osint_entities WHERE org_id = %s AND consumer_score >= 70"
+                "UNION ALL SELECT 'enriched', COUNT(*) FROM osint_entities WHERE org_id = %s AND first_seen_at >= %s AND last_enriched_at IS NOT NULL " \
+                "UNION ALL SELECT 'contactable', COUNT(*) FROM osint_entities WHERE org_id = %s AND first_seen_at >= %s AND (COALESCE(email,'') <> '' OR COALESCE(phone_e164,'') <> '' OR COALESCE(whatsapp_e164,'') <> '') " \
+                "UNION ALL SELECT 'hot', COUNT(*) FROM osint_entities WHERE org_id = %s AND first_seen_at >= %s AND consumer_score >= 70"
 DEMAND_VELOCITY = "SELECT SUM(collected_at >= %s) AS recent_n, SUM(collected_at >= %s AND collected_at < %s) AS prior_n " \
                   "FROM osint_signals WHERE org_id = %s AND collected_at >= %s"
 
 
+STATUS_FACTS = "SELECT 'leads_today' AS k, COUNT(*) AS n FROM osint_entities WHERE org_id = %s AND DATE(first_seen_at + INTERVAL 330 MINUTE) = DATE(NOW() + INTERVAL 330 MINUTE) " \
+                "UNION ALL SELECT 'enriched_today', COUNT(*) FROM osint_entities WHERE org_id = %s AND last_enriched_at IS NOT NULL AND DATE(last_enriched_at + INTERVAL 330 MINUTE) = DATE(NOW() + INTERVAL 330 MINUTE) " \
+                "UNION ALL SELECT 'verified_contacts', COUNT(DISTINCT entity_id) FROM osint_identifiers WHERE org_id = %s AND verified = 1 " \
+                "UNION ALL SELECT 'hot_leads', COUNT(*) FROM osint_entities WHERE org_id = %s AND consumer_score >= 70 " \
+                "UNION ALL SELECT 'pending_taps', COUNT(*) FROM taps WHERE org_id = %s AND status = 'staged' " \
+                "UNION ALL SELECT 'jobs_running', COUNT(*) FROM enrichment_jobs WHERE org_id = %s AND status = 'running' " \
+                "UNION ALL SELECT 'jobs_queued', COUNT(*) FROM enrichment_jobs WHERE org_id = %s AND status = 'queued' " \
+                "UNION ALL SELECT 'jobs_failed_24h', COUNT(*) FROM enrichment_jobs WHERE org_id = %s AND status = 'failed' AND created_at >= NOW() - INTERVAL 24 HOUR " \
+                "UNION ALL SELECT 'dual_channel', COUNT(*) FROM osint_entities WHERE org_id = %s AND COALESCE(email,'') <> '' AND COALESCE(whatsapp_e164,'') <> ''"
+STATUS_TOP_CITY = "SELECT e.city AS k, COUNT(*) AS n FROM osint_signals s JOIN osint_entities e ON e.id = s.entity_id " \
+                  "WHERE s.org_id = %s AND e.city IS NOT NULL AND e.city <> '' GROUP BY e.city ORDER BY n DESC LIMIT 1"
+NOTIF_INSERT = "INSERT INTO notifications (id, org_id, kind, title_hi, body_hi, prime, dedupe_key) VALUES (%s, %s, %s, %s, %s, %s, %s)"
+NOTIF_RECENT_DEDUPE = "SELECT id, title_hi, body_hi, prime FROM notifications WHERE org_id = %s AND dedupe_key = %s AND created_at >= NOW() - INTERVAL 5 MINUTE ORDER BY created_at DESC LIMIT 1"
+NOTIF_LIST = "SELECT id, kind, title_hi, body_hi, prime, read_at, created_at FROM notifications " \
+             "WHERE org_id = %s ORDER BY created_at DESC LIMIT %s"
+NOTIF_UNREAD = "SELECT COUNT(*) AS n FROM notifications WHERE org_id = %s AND read_at IS NULL"
+NOTIF_MARK_ALL = "UPDATE notifications SET read_at = NOW(3) WHERE org_id = %s AND read_at IS NULL"
+MAP_AGGREGATE_CITIES = "SELECT e.city AS k, e.state AS s, AVG(e.lat) AS la, AVG(e.lng) AS ln, COUNT(*) AS n, MAX(s.collected_at) AS latest " \
+                       "FROM osint_signals s JOIN osint_entities e ON e.id = s.entity_id " \
+                       "WHERE s.org_id = %s AND s.collected_at >= %s AND e.city IS NOT NULL AND e.city <> '' AND e.lat IS NOT NULL " \
+                       "GROUP BY e.city, e.state ORDER BY n DESC LIMIT 100"
+MAP_AGGREGATE_KINDS = "SELECT e.city AS k, s.signal_kind AS kk, COUNT(*) AS n FROM osint_signals s JOIN osint_entities e ON e.id = s.entity_id " \
+                      "WHERE s.org_id = %s AND s.collected_at >= %s AND e.city IS NOT NULL AND e.city <> '' " \
+                      "GROUP BY e.city, s.signal_kind ORDER BY n DESC LIMIT 500"
 DEMAND_TOTALS = "SELECT 'signals_n' AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
                 "UNION ALL SELECT 'entities_n', COUNT(*) FROM osint_entities WHERE org_id = %s AND first_seen_at >= %s"
 DEMAND_BY_KIND = "SELECT signal_kind AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
@@ -203,6 +228,8 @@ ACTIVITY_HOT = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(*) 
                "AND consumer_score >= 70 GROUP BY d"
 ACTIVITY_ENRICHED = "SELECT DATE(finished_at + INTERVAL 330 MINUTE) AS d, COUNT(DISTINCT entity_id) AS n " \
                     "FROM enrichment_jobs WHERE org_id = %s AND finished_at >= %s AND status = 'done' GROUP BY d"
+ACTIVITY_ENRICHED_ENTITIES = "SELECT DATE(last_enriched_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM osint_entities " \
+                    "WHERE org_id = %s AND last_enriched_at >= %s GROUP BY d"
 ACTIVITY_VERIFIED = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(DISTINCT entity_id) AS n " \
                     "FROM osint_identifiers WHERE org_id = %s AND first_seen_at >= %s AND verified = 1 GROUP BY d"
 ACTIVITY_TAPS_STAGED = "SELECT DATE(staged_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM taps " \
@@ -693,7 +720,11 @@ class TenantStore:
 
         add(await self._db.fetch(ACTIVITY_LEADS, (self.org_id, since)), "leads", alias="consumers_found")
         add(await self._db.fetch(ACTIVITY_HOT, (self.org_id, since)), "hot")
-        add(await self._db.fetch(ACTIVITY_ENRICHED, (self.org_id, since)), "enriched")
+        # Enriched = entities whose enrichment landed (last_enriched_at is the
+        # fact both the queued worker path and the host smart-enrich runner
+        # stamp); enrichment_jobs alone read zero whenever the host runner
+        # did the work. One fact source, no double counting.
+        add(await self._db.fetch(ACTIVITY_ENRICHED_ENTITIES, (self.org_id, since)), "enriched")
         add(await self._db.fetch(ACTIVITY_VERIFIED, (self.org_id, since)), "verified")
         add(await self._db.fetch(ACTIVITY_TAPS_STAGED, (self.org_id, since)), "taps_staged")
         add(await self._db.fetch(ACTIVITY_TAPS_APPROVED, (self.org_id, since)), "taps_approved")
@@ -701,6 +732,75 @@ class TenantStore:
         add(await self._db.fetch(ACTIVITY_CRM, (self.org_id, since)), "crm_written")
         add(await self._db.fetch(ACTIVITY_REPLIES, (self.org_id, since)), "replies")
         return [{"day": day, **values} for day, values in sorted(days.items())]
+
+    async def map_aggregate(self, since: datetime) -> list[dict[str, Any]]:
+        """City buckets for the map: centroid, volume, freshest signal, kind mix."""
+        cities = await self._db.fetch(MAP_AGGREGATE_CITIES, (self.org_id, since))
+        kinds: dict[str, dict[str, int]] = {}
+        for r in await self._db.fetch(MAP_AGGREGATE_KINDS, (self.org_id, since)):
+            kinds.setdefault(str(r.get("k") or ""), {})[str(r.get("kk") or "")] = int(r.get("n") or 0)
+        out: list[dict[str, Any]] = []
+        for r in cities:
+            city = str(r.get("k") or "")
+            out.append({
+                "city": city,
+                "state": (str(r["s"]) if r.get("s") else None),
+                "lat": float(r["la"]) if r.get("la") is not None else None,
+                "lng": float(r["ln"]) if r.get("ln") is not None else None,
+                "count": int(r.get("n") or 0),
+                "latest_at": r.get("latest"),
+                "by_kind": kinds.get(city, {}),
+            })
+        return out
+
+    async def list_notifications(self, limit: int = 20) -> dict[str, Any]:
+        rows = await self._db.fetch(NOTIF_LIST, (self.org_id, max(1, min(limit, 50))))
+        unread_row = await self._db.fetch_one(NOTIF_UNREAD, (self.org_id,)) or {}
+        items = [{
+            "id": str(r.get("id") or ""),
+            "kind": str(r.get("kind") or "digest"),
+            "title_hi": str(r.get("title_hi") or ""),
+            "body_hi": str(r.get("body_hi") or ""),
+            "prime": bool(r.get("prime")),
+            "read": r.get("read_at") is not None,
+            "created_at": to_epoch(r.get("created_at")) or 0,
+        } for r in rows]
+        return {"items": items, "unread": int(unread_row.get("n") or 0)}
+
+    async def mark_notifications_read(self, ids: list[str] | None) -> int:
+        if ids:
+            clean = [i for i in ids if i][:100]
+            if not clean:
+                return 0
+            ph = ",".join(["%s"] * len(clean))
+            res = await self._db.execute(
+                f"UPDATE notifications SET read_at = NOW(3) WHERE org_id = %s AND read_at IS NULL AND id IN ({ph})",
+                (self.org_id, *clean))
+            return int(res or 0)
+        res = await self._db.execute(NOTIF_MARK_ALL, (self.org_id,))
+        return int(res or 0)
+
+    async def status_facts(self) -> dict[str, Any]:
+        """Exact counters behind the AI-status notification (no estimates)."""
+        rows = await self._db.fetch(STATUS_FACTS, (self.org_id,) * 9)
+        facts: dict[str, Any] = {str(r.get("k") or ""): int(r.get("n") or 0) for r in rows}
+        top = await self._db.fetch_one(STATUS_TOP_CITY, (self.org_id,)) or {}
+        facts["top_city_name"] = str(top.get("k") or "")
+        facts["top_city_count"] = int(top.get("n") or 0)
+        return facts
+
+    async def insert_notification(self, kind: str, title_hi: str, body_hi: str,
+                                  prime: bool, dedupe_key: str) -> str:
+        import uuid as _uuid
+
+        nid = str(_uuid.uuid4())
+        await self._db.execute(
+            NOTIF_INSERT, (nid, self.org_id, kind, title_hi, body_hi, int(prime), dedupe_key))
+        return nid
+
+    async def find_recent_notification(self, dedupe_key: str) -> dict[str, Any] | None:
+        row = await self._db.fetch_one(NOTIF_RECENT_DEDUPE, (self.org_id, dedupe_key))
+        return dict(row) if row else None
 
     async def demand_analytics(self, since: datetime, prev_since: datetime) -> dict[str, Any]:
         """Windowed demand picture for the console: volume, mix, intent tiers,
@@ -741,7 +841,8 @@ class TenantStore:
 
         funnel_row = {str(r.get("k") or ""): int(r.get("n") or 0) for r in await self._db.fetch(
             DEMAND_FUNNEL, (self.org_id, since, self.org_id, since,
-                            self.org_id, self.org_id, self.org_id))}
+                            self.org_id, since, self.org_id, since,
+                            self.org_id, since))}
         _stages = [
             ("captured", cur_n),
             ("geocoded", int(funnel_row.get("geocoded") or 0)),

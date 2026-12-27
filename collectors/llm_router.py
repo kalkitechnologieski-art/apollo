@@ -236,11 +236,15 @@ def build_attempts(
     if os.environ.get("GEMINI_API_KEY"):
         gemini_key = os.environ["GEMINI_API_KEY"]
         gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+        # Gemini helper has no system role: fold the instruction into the prompt
+        # (judge/digest prompts are self-describing, but require_json callers
+        # rely on the system text reaching the model).
+        gemini_prompt = f"{system}\n{prompt}" if system else prompt
         out.append(("gemini_free", lambda: _call_gemini(
-            gemini_key, gemini_model, prompt, timeout_s=timeout_s,
+            gemini_key, gemini_model, gemini_prompt, timeout_s=timeout_s,
             temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)))
         out.append(("gemini_free", lambda: _call_gemini(
-            gemini_key, "gemini-flash-latest", prompt, timeout_s=timeout_s,
+            gemini_key, "gemini-flash-latest", gemini_prompt, timeout_s=timeout_s,
             temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)))
     if os.environ.get("OPENROUTER_API_KEY"):
         out.append(("openrouter_free", compat(
@@ -324,25 +328,31 @@ def llm_complete(
     max_tokens = max(16, int(max_tokens))
     attempts_made = 0
     breaker_skipped = 0
-    for provider_name, attempt in build_attempts(
-        prompt, max_tokens=max_tokens, temperature=temperature,
-        timeout_s=timeout_s, system=system, json_mode=require_json,
-    ):
-        if not breaker_allows(provider_name):
-            breaker_skipped += 1
-            continue
-        attempts_made += 1
-        try:
-            resp = attempt()
-        except Exception:  # noqa: BLE001 - a crashing provider is a failed provider
-            resp = None
-        good = bool(resp and resp.strip()) and (
-            not require_json or extract_json_object(resp) is not None)
-        breaker_record(provider_name, good)
-        if good:
-            return LlmResult(text=(resp or "").strip(), provider=provider_name,
-                             ok=True, attempts_made=attempts_made,
-                             breaker_skipped=breaker_skipped)
+    # Free tiers rate-limit in bursts (parallel 429s across providers are
+    # common): one backoff retry of the whole waterfall before giving up.
+    # Breaker-open providers stay skipped on the retry round.
+    for round_no in range(2):
+        for provider_name, attempt in build_attempts(
+            prompt, max_tokens=max_tokens, temperature=temperature,
+            timeout_s=timeout_s, system=system, json_mode=require_json,
+        ):
+            if not breaker_allows(provider_name):
+                breaker_skipped += 1
+                continue
+            attempts_made += 1
+            try:
+                resp = attempt()
+            except Exception:  # noqa: BLE001 - a crashing provider is a failed provider
+                resp = None
+            good = bool(resp and resp.strip()) and (
+                not require_json or extract_json_object(resp) is not None)
+            breaker_record(provider_name, good)
+            if good:
+                return LlmResult(text=(resp or "").strip(), provider=provider_name,
+                                 ok=True, attempts_made=attempts_made,
+                                 breaker_skipped=breaker_skipped)
+        if round_no == 0:
+            time.sleep(2)
     return LlmResult(text=None, provider="", ok=False,
                      attempts_made=attempts_made, breaker_skipped=breaker_skipped)
 

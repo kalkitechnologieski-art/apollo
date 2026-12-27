@@ -113,10 +113,22 @@ class AIFunnelCache:
         self.path = path or os.environ.get("KALKI_AI_FUNNEL_CACHE_PATH") or "/tmp/kalki_ai_funnel_cache.sqlite3"
         self.max_per_hour = max_per_hour
         self.max_per_day = max_per_day
-        self._init()
+        try:
+            self._init()
+        except (OSError, sqlite3.OperationalError):
+            # Configured path exists but is not writable by this uid (e.g.
+            # root-owned cache volume): tmpfs fallback instead of a dead funnel.
+            self.path = "/tmp/kalki_ai_funnel_cache.sqlite3"
+            self._init()
 
     def _init(self) -> None:
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # Configured volume parent not writable by this uid (e.g. root-owned
+            # cache volume): fall back to container tmpfs rather than failing.
+            self.path = "/tmp/kalki_ai_funnel_cache.sqlite3"
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.path) as con:
             con.execute(
                 "CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, provider TEXT NOT NULL, created_at TEXT NOT NULL)"

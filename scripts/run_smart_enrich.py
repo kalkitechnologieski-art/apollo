@@ -21,6 +21,8 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -58,7 +60,7 @@ def _load_env_file(path: str) -> None:
 def _connect_db(schema: str) -> Any:
     import pymysql  # noqa: PLC0415
 
-    return pymysql.connect(
+    conn = pymysql.connect(
         host=os.environ.get("KALKI_MARIADB_HOST", "127.0.0.1"),
         port=int(os.environ.get("KALKI_MARIADB_PORT", "3306")),
         user=os.environ.get("KALKI_DB_USER", "root"),
@@ -68,6 +70,11 @@ def _connect_db(schema: str) -> Any:
         cursorclass=pymysql.cursors.DictCursor,
         autocommit=True,
     )
+    # Fail fast on lock contention with sibling crons (global default is 50s,
+    # which stalls a whole batch behind one hot row set): 3s + caller retries.
+    with conn.cursor() as cur:
+        cur.execute("SET SESSION innodb_lock_wait_timeout = 3")
+    return conn
 
 
 def quarantine_noise(conn: Any, *, dry_run: bool = False) -> int:
@@ -92,21 +99,29 @@ def quarantine_noise(conn: Any, *, dry_run: bool = False) -> int:
     if not bad_ids or dry_run:
         return len(bad_ids)
 
-    chunk = 500
+    chunk = 100
     with conn.cursor() as cur:
         for i in range(0, len(bad_ids), chunk):
             part = bad_ids[i : i + chunk]
             placeholders = ",".join(["%s"] * len(part))
-            cur.execute(
-                f"""
+            sql = f"""
                 UPDATE osint_entities
                 SET entity_role = 'suppressed',
                     suppression_reason = 'noise_domain',
                     consumer_score = 0
                 WHERE id IN ({placeholders})
-                """,
-                part,
-            )
+                """
+            # Sibling crons (five-channel/registry) write the same rows;
+            # lock-wait/deadlock is transient contention, not a failed batch.
+            for attempt in range(4):
+                try:
+                    cur.execute(sql, part)
+                    break
+                except Exception as exc:
+                    code = getattr(exc, "args", [None])[0]
+                    if code not in (1205, 1213) or attempt == 3:
+                        raise
+                    time.sleep(2 ** attempt)
     return len(bad_ids)
 
 
@@ -114,7 +129,14 @@ def _should_crawl_site(url: str) -> bool:
     low = (url or "").lower()
     if not low.startswith(("http://", "https://")) or is_junk_url(low):
         return False
-    return not any(h in low for h in _SKIP_ENRICH_HOSTS)
+    # Exact-host matching (substring matching wrongly rejected legitimate
+    # domains like phoenix.com via the "x.com" skip marker).
+    host = urllib.parse.urlparse(low).hostname or ""
+    for marker in _SKIP_ENRICH_HOSTS:
+        bare = marker.rstrip("/")
+        if host == bare or host.endswith("." + bare):
+            return False
+    return True
 
 
 def _insert_provenance(
@@ -140,6 +162,51 @@ def _insert_provenance(
     )
 
 
+def _record_funnel_facts(cur: Any, row: dict[str, Any], res: Any) -> None:
+    """Write enrichment_jobs + osint_identifiers facts for one enriched entity.
+
+    The console funnel counts these tables (enrichment_jobs.status='done',
+    osint_identifiers.verified=1); without them enriched/verified read zero
+    while entities visibly gain contacts. Verified semantics: an identifier
+    is verified only when it came from the entity's own fetched page
+    (site_enricher hygiene/MX-gated email, native wa.me links for WhatsApp).
+    """
+    org_id = row["org_id"]
+    entity_id = row["id"]
+    stage = 2 if res.contact_tier != "HANDLE_ONLY" else 1
+    cur.execute(
+        """
+        INSERT INTO enrichment_jobs
+            (id, org_id, entity_id, job_kind, status, tier, hop, attempt,
+             started_at, finished_at, idempotency_key)
+        VALUES (%s, %s, %s, 'enrich', 'done', 2, %s, 1, NOW(3), NOW(3), %s)
+        ON DUPLICATE KEY UPDATE status = 'done', finished_at = NOW(3), hop = VALUES(hop)
+        """,
+        (str(uuid.uuid4()), org_id, entity_id, stage, f"smart-enrich:{entity_id}"),
+    )
+    platform = str(row.get("source_platform") or "web")
+
+    def _ident(id_type: str, plat: str, value: str, verified: int) -> None:
+        cur.execute(
+            """
+            INSERT INTO osint_identifiers
+                (id, org_id, entity_id, id_type, platform, id_value, verified, last_seen_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(3))
+            ON DUPLICATE KEY UPDATE entity_id = VALUES(entity_id),
+                verified = GREATEST(verified, VALUES(verified)), last_seen_at = NOW(3)
+            """,
+            (str(uuid.uuid4()), org_id, entity_id, id_type, plat, value, verified),
+        )
+
+    if res.best_email:
+        _ident("email", platform, str(res.best_email), 1)
+    if res.best_wa:
+        wa_value = f"+{res.best_wa}"
+        wa_verified = 1 if res.wa_native_links else 0
+        _ident("phone", platform, wa_value, wa_verified)
+        _ident("im_id", "whatsapp", wa_value, wa_verified)
+
+
 def run_batch(
     *,
     schema: str,
@@ -151,7 +218,12 @@ def run_batch(
 ) -> dict[str, object]:
     _load_env_file(env_file)
     conn = _connect_db(schema)
-    quarantined = quarantine_noise(conn, dry_run=dry_run) if quarantine else 0
+    quarantined = 0
+    if quarantine:
+        try:
+            quarantined = quarantine_noise(conn, dry_run=dry_run)
+        except Exception:
+            quarantined = 0  # housekeeping must never abort enrichment
 
     with conn.cursor() as cur:
         cur.execute(
@@ -171,7 +243,7 @@ def run_batch(
               last_seen_at DESC
             LIMIT %s
             """,
-            (limit * 5,),
+            (min(limit * 20, 2000),),
         )
         candidates = [r for r in cur.fetchall() if _should_crawl_site(str(r.get("website") or ""))][:limit]
 
@@ -293,6 +365,11 @@ def run_batch(
                     )
             except Exception:
                 # Never abort batch on provenance column mismatch.
+                pass
+            try:
+                _record_funnel_facts(cur, row, res)
+            except Exception:
+                # Funnel facts are best-effort; enrichment itself already landed.
                 pass
 
     conn.close()

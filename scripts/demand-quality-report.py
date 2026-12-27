@@ -96,6 +96,7 @@ def judge_agreement() -> dict:
     import sqlite3
 
     for path in ("/opt/kalki/data/ai-funnel/cache.sqlite3",
+                 "/var/lib/docker/volumes/kalki-collector-cache/_data/collectors/ai-funnel/cache.sqlite3",
                  "/tmp/kalki_ai_funnel_cache.sqlite3"):
         if not os.path.exists(path):
             continue

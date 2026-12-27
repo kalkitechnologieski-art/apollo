@@ -18,6 +18,8 @@ later. Two properties are enforced here, and the contract test keeps them enforc
 
 from __future__ import annotations
 
+import json
+
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -26,9 +28,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.core.errors import REQUEST_ID_STATE
-from app.deps import (PROFILE_ADMIN, PROFILE_PUBLIC, PROFILE_SESSION_READ, profile,
+from app.deps import (PROFILE_ADMIN, PROFILE_PUBLIC, PROFILE_SESSION_CSRF, PROFILE_SESSION_READ, identity, profile,
                       require_control_role, services_of, tenant_repo)
-from app.schemas.ops import DemandAnalyticsOut, HealthOut, OpsCounterDay, OpsCountersOut
+from app.schemas.ops import (AiStatusOut, DemandAnalyticsOut, HealthOut, NotificationReadRequest,
+                             NotificationsPage, OpsCounterDay, OpsCountersOut)
 from app.services.bootstrap import probe
 from app.services.ports import TenantRepo
 
@@ -119,6 +122,52 @@ async def demand_analytics(request: Request, repo: TenantRepo = Depends(tenant_r
     since = now - timedelta(days=days)
     data = await repo.demand_analytics(since, since - timedelta(days=days))
     return DemandAnalyticsOut(window_days=days, generated_at=int(time.time()), **data)
+
+
+@router.get("/notifications", response_model=NotificationsPage,
+           openapi_extra=profile(PROFILE_SESSION_READ))
+async def notifications(request: Request, repo: TenantRepo = Depends(tenant_repo),
+                        limit: int = Query(default=20, ge=1, le=50)) -> NotificationsPage:
+    """Bell feed: newest first. Server digests are hourly LLM-written prime
+    items; per-job stream events are batched client-side (see web bell)."""
+    data = await repo.list_notifications(limit)
+    return NotificationsPage(**data)
+
+
+@router.post("/notifications/read", openapi_extra=profile(PROFILE_SESSION_CSRF))
+async def notifications_read(request: Request, body: NotificationReadRequest,
+                             principal: Any = Depends(identity),
+                             repo: TenantRepo = Depends(tenant_repo)) -> dict[str, Any]:
+    """Ack notifications: all unread, or the given ids."""
+    updated = await repo.mark_notifications_read(None if body.all else body.ids)
+    return {"updated": updated}
+
+
+@router.post("/notifications/ai-status", response_model=AiStatusOut,
+           openapi_extra=profile(PROFILE_SESSION_CSRF))
+async def notifications_ai_status(request: Request,
+                                  principal: Any = Depends(identity),
+                                  repo: TenantRepo = Depends(tenant_repo)) -> AiStatusOut:
+    """Instant whole-platform status: live facts -> one soft LLM call ->
+    Hinglish pointer notification with exact numbers (template fallback,
+    number-guarded). Identical facts within 5 minutes return the cached
+    notification instead of spending another LLM call."""
+    import hashlib as _hashlib
+
+    from app.services.ai_status import compose_ai_status
+
+    facts = await repo.status_facts()
+    dedupe_key = "ai-status:" + _hashlib.sha256(
+        json.dumps(facts, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+    recent = await repo.find_recent_notification(dedupe_key)
+    if recent:
+        return AiStatusOut(id=str(recent["id"]), title_hi=str(recent["title_hi"]),
+                           body_hi=str(recent["body_hi"]), source="cache",
+                           prime=bool(recent.get("prime")), facts=facts)
+    title, body, source = compose_ai_status(facts)
+    nid = await repo.insert_notification("ai_status", title, body, False, dedupe_key)
+    return AiStatusOut(id=nid, title_hi=title, body_hi=body, source=source,
+                       prime=False, facts=facts)
 
 
 @router.post("/canary-probe", openapi_extra=profile(PROFILE_ADMIN))

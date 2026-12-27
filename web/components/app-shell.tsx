@@ -40,6 +40,7 @@ import { useKalkiSse } from '../hooks/use-kalki-sse';
 import { usePermission, useSession } from '../hooks/use-permission';
 import { ImpersonationBanner } from './impersonation-banner';
 import { OrgSwitcher } from './org-switcher';
+import { NotificationBell } from './notification-bell';
 import { CommandPalette } from './command-palette';
 import { ActionButton } from './action-button';
 
@@ -509,6 +510,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               Ctrl K
             </kbd>
           </button>
+
+          <NotificationBell />
 
           <LiveState state={state} className="lg:hidden" />
 

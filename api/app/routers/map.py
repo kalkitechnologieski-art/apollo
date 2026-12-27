@@ -8,13 +8,14 @@ panel. Coordinates come from the geocoder, never from a tenant row the client su
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.core.db import to_epoch
 from app.deps import PROFILE_SESSION_READ, identity, profile, tenant_repo
-from app.schemas.ops import MapOut, MapSignalOut, MapSignalsOut, PinOut
+from app.schemas.ops import MapAggregateOut, MapBucketOut, MapOut, MapSignalOut, MapSignalsOut, PinOut
 from app.services.contactable_map_gate import classify_row, micro_offset, passes_map_gate
 from app.services.ports import TenantRepo
 
@@ -45,6 +46,19 @@ async def india(request: Request, principal: Any = Depends(identity), repo: Tena
         located = svc.pins.lookup(code) or {}
         pins.append(_pin({**located, "pin": code}, counts, leads=leads))  # type: ignore[arg-type]
     return MapOut(ready=svc.pins.ready, pins=pins, total_leads=sum(counts.values()))
+
+
+@router.get("/aggregate", response_model=MapAggregateOut, openapi_extra=profile(PROFILE_SESSION_READ))
+async def aggregate(principal: Any = Depends(identity), repo: TenantRepo = Depends(tenant_repo),
+                    hours: int = Query(default=24, ge=1, le=168)) -> MapAggregateOut:
+    """City-bucket rollup behind the map: centroid, volume, freshness, kind mix."""
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
+    rows = await repo.map_aggregate(since)
+    buckets = [MapBucketOut(city=r["city"], state=r.get("state"), lat=r.get("lat"), lng=r.get("lng"),
+                            count=r["count"], latest_at=to_epoch(r.get("latest_at")) or 0,
+                            by_kind=r.get("by_kind") or {}) for r in rows]
+    return MapAggregateOut(hours=hours, generated_at=int(time.time()),
+                           total=sum(b.count for b in buckets), buckets=buckets)
 
 
 @router.get("/signals", response_model=MapSignalsOut, openapi_extra=profile(PROFILE_SESSION_READ))

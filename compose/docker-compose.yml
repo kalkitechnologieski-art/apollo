@@ -309,6 +309,10 @@ services:
       # that nothing reads is a configured lane that does not exist.
       # --- smtp: config.py requires all five keys together or none ---
       KALKI_SMTP_HOST: ${KALKI_SMTP_HOST:-}
+      # Free-LLM keys for the AI-status composer (app/services/ai_status.py)
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       KALKI_SMTP_PORT: ${KALKI_SMTP_PORT:-587}
       KALKI_SMTP_USER: ${KALKI_SMTP_USER:-}
       KALKI_SMTP_PASSWORD: ${KALKI_SMTP_PASSWORD:-}
@@ -413,7 +417,7 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      KALKI_AI_FUNNEL_CACHE_PATH: /var/cache/kalki/ai_funnel.sqlite3
+      KALKI_AI_FUNNEL_CACHE_PATH: /var/cache/kalki/ai-funnel/cache.sqlite3
       # Tier2 browser scopes are systemd-run units on the HOST, so no container limit bounds them; the
       # floor is the number that protects lead-engine. Enabled only once the owner has run the host prep.
       KALKI_TIER2_ENABLED: ${KALKI_TIER2_ENABLED:-false}
