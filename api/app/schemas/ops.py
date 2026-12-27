@@ -206,6 +206,74 @@ class OpsCounterDay(Strict):
     crm_written: int = Field(default=0, ge=0)
 
 
+class DemandBucket(Strict):
+    key: str
+    count: int
+    prev_count: int | None = None
+    delta_pct: float = 0.0
+
+
+class DemandFunnelStage(Strict):
+    stage: str
+    count: int
+    pct_of_first: float
+    conv_from_prev_pct: float
+
+
+class DemandVelocity(Strict):
+    recent_6h: int
+    prior_6h: int
+    per_hour: float
+    delta_pct: float
+    spike_z: float
+
+
+class DemandIntentTiers(Strict):
+    explicit_buy: int
+    advise_seek: int
+    pain: int
+    info: int
+
+
+class DemandContactability(Strict):
+    entities_total: int
+    email: int
+    phone: int
+    whatsapp: int
+    dual: int
+    email_pct: float
+    phone_pct: float
+    whatsapp_pct: float
+    dual_pct: float
+
+
+class DemandQuality(Strict):
+    signals_geocoded_pct: float
+    entities_enriched_pct: float
+    entities_hot: int
+
+
+class DemandTrend(Strict):
+    previous_signals: int
+    delta_pct: float
+
+
+class DemandAnalyticsOut(Strict):
+    window_days: int
+    generated_at: int
+    signals_total: int
+    entities_total: int
+    by_kind: list[DemandBucket]
+    by_platform: list[DemandBucket]
+    by_city: list[DemandBucket]
+    intent_tiers: DemandIntentTiers
+    contactability: DemandContactability
+    quality: DemandQuality
+    trend: DemandTrend
+    funnel: list[DemandFunnelStage]
+    velocity: DemandVelocity
+
+
 class OpsCountersOut(Strict):
     items: list[OpsCounterDay]
     totals: dict[str, int] = Field(default_factory=dict)

@@ -24,6 +24,8 @@ import json
 import os
 import re
 import sqlite3
+import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -82,82 +84,33 @@ def _prompt_for(redacted: str, verdict: ScenarioVerdict) -> str:
     )
 
 
-def _extract_json(raw: str) -> dict[str, Any] | None:
-    m = re.search(r"\{.*\}", raw or "", re.S)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+from collectors.llm_router import (  # noqa: E402 - single free-LLM orchestration home
+    BREAKER_COOLDOWN_S,
+    BREAKER_FAILURE_THRESHOLD,
+    _BREAKER_STATE,
+    _call_gemini,
+    _call_openai_compat,
+    build_attempts,
+    configured_providers,
+)
+from collectors.llm_router import breaker_allows as _breaker_allows  # noqa: E402
+from collectors.llm_router import breaker_record as _breaker_record  # noqa: E402
+from collectors.llm_router import extract_json_object as _extract_json  # noqa: E402
+from collectors.llm_router import validate_llm_obj as _validate_llm_obj  # noqa: E402
 
+available_providers = configured_providers
 
-def _call_openai_compat(base_url: str, api_key: str, model: str, prompt: str, *, timeout_s: float = 12.0) -> str | None:
-    url = base_url.rstrip("/") + "/chat/completions"
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "You are a strict JSON lead-qualification judge. Output JSON only."},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.1,
-        "max_tokens": 600,
-    }
-    headers = {"Content-Type": "application/json", "User-Agent": "KalkiAIFunnel/2.0"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
-            return str(data["choices"][0]["message"]["content"])
-    except Exception:
-        return None
-
-
-def _call_gemini(api_key: str, model: str, prompt: str, *, timeout_s: float = 12.0) -> str | None:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 600, "responseMimeType": "application/json"},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "KalkiAIFunnel/2.0"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
-            return str(data["candidates"][0]["content"]["parts"][0]["text"])
-    except Exception:
-        return None
-
-
-def available_providers() -> list[str]:
-    names: list[str] = []
-    if os.environ.get("KALKI_OMNIROUTE_URL") or os.environ.get("KALKI_FREE_LLM_URL") or os.environ.get("KALKI_FREELLMAPI_BASE_URL"):
-        names.append("omniroute_or_freellmapi")
-    if os.environ.get("GROQ_API_KEY"):
-        names.append("groq_free")
-    if os.environ.get("GEMINI_API_KEY"):
-        names.append("gemini_free")
-    if os.environ.get("OPENROUTER_API_KEY"):
-        names.append("openrouter_free")
-    if os.environ.get("CEREBRAS_API_KEY"):
-        names.append("cerebras_free")
-    if os.environ.get("MISTRAL_API_KEY"):
-        names.append("mistral_free")
-    return names
+_JUDGE_SYSTEM = "You are a strict JSON lead-qualification judge. Output JSON only."
 
 
 class AIFunnelCache:
     """Tiny SQLite response cache + hourly/daily rate cap for zero-waste Free LLM calls."""
 
-    def __init__(self, path: str = "/tmp/kalki_ai_funnel_cache.sqlite3", max_per_hour: int = 60, max_per_day: int = 500) -> None:
-        self.path = path
+    def __init__(self, path: str | None = None, max_per_hour: int = 60, max_per_day: int = 500) -> None:
+        # Path overridable via env so the cache + judge_log persist on a
+        # mounted volume (worker collector-cache / cron state dir) instead
+        # of dying with the container tmpfs.
+        self.path = path or os.environ.get("KALKI_AI_FUNNEL_CACHE_PATH") or "/tmp/kalki_ai_funnel_cache.sqlite3"
         self.max_per_hour = max_per_hour
         self.max_per_day = max_per_day
         self._init()
@@ -170,6 +123,12 @@ class AIFunnelCache:
             )
             con.execute(
                 "CREATE TABLE IF NOT EXISTS usage (bucket TEXT PRIMARY KEY, hits INTEGER NOT NULL)"
+            )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS judge_log (hash TEXT NOT NULL, provider TEXT NOT NULL, "
+                "deterministic_role TEXT, deterministic_score INTEGER, llm_role TEXT, "
+                "llm_is_buyer INTEGER, agreed INTEGER, created_at TEXT NOT NULL, "
+                "PRIMARY KEY (hash, provider))"
             )
 
     def get(self, key: str) -> tuple[dict[str, Any], str] | None:
@@ -187,6 +146,22 @@ class AIFunnelCache:
             hh = con.execute("SELECT hits FROM usage WHERE bucket = ?", (hkey,)).fetchone()
             dd = con.execute("SELECT hits FROM usage WHERE bucket = ?", (dkey,)).fetchone()
             return (hh[0] if hh else 0) < self.max_per_hour and (dd[0] if dd else 0) < self.max_per_day
+
+    def log_judge(self, key: str, deterministic_role: str, deterministic_score: int,
+                  llm_role: str, llm_is_buyer: bool | None, provider: str,
+                  agreed: bool | None) -> None:
+        """Record one judge outcome for agreement analytics (best-effort)."""
+        try:
+            with sqlite3.connect(self.path) as con:
+                con.execute(
+                    "INSERT OR REPLACE INTO judge_log VALUES (?,?,?,?,?,?,?,?)",
+                    (key, provider, deterministic_role, int(deterministic_score), llm_role,
+                     None if llm_is_buyer is None else int(llm_is_buyer),
+                     None if agreed is None else int(agreed),
+                     datetime.now(timezone.utc).isoformat()),
+                )
+        except Exception:  # noqa: BLE001 - logging must never break judging
+            pass
 
     def put(self, key: str, payload: dict[str, Any], provider: str) -> None:
         now = datetime.now(timezone.utc)
@@ -221,6 +196,8 @@ def _deterministic_decision(verdict: ScenarioVerdict) -> AIFunnelDecision:
     )
 
 
+
+
 def judge_signal(
     raw_text: str,
     *,
@@ -239,98 +216,56 @@ def judge_signal(
 
     c_key = hashlib.sha256(f"v2:{v.primary_scenario_id}:{redacted}".encode("utf-8")).hexdigest()
     ai_cache = cache or AIFunnelCache()
+    def _log_outcome(decision: AIFunnelDecision, llm_obj: dict[str, Any] | None) -> None:
+        det_buyer = v.entity_role == "consumer" and v.intent_score >= 50
+        if llm_obj is None:
+            ai_cache.log_judge(c_key, v.entity_role, v.intent_score, "", None,
+                               decision.provider, None)
+            return
+        llm_role = str(llm_obj.get("role") or "")
+        llm_buyer = llm_obj.get("is_buyer")
+        agreed = (llm_role == v.entity_role) and (bool(llm_buyer) == det_buyer)
+        ai_cache.log_judge(c_key, v.entity_role, v.intent_score, llm_role,
+                           llm_buyer if isinstance(llm_buyer, bool) else None,
+                           decision.provider, agreed)
+
     hit = ai_cache.get(c_key)
     if hit:
         obj, prov = hit
-        return _to_decision(obj, prov, v, cached=True)
+        decision = _to_decision(obj, prov, v, cached=True)
+        _log_outcome(decision, obj)
+        return decision
 
     if not ai_cache.can_call() or not available_providers():
         return _deterministic_decision(v)
 
     prompt = _prompt_for(redacted, v)
-    raw_resp: str | None = None
+
+    parsed: dict[str, Any] | None = None
     used_provider = ""
-
-    # Free LLM API waterfall (fastest free tiers first)
-    local_url = (
-        os.environ.get("KALKI_OMNIROUTE_URL")
-        or os.environ.get("KALKI_FREE_LLM_URL")
-        or os.environ.get("KALKI_FREELLMAPI_BASE_URL")
-        or ""
-    )
-    if local_url and raw_resp is None:
-        raw_resp = _call_openai_compat(
-            local_url,
-            os.environ.get("KALKI_FREE_LLM_KEY") or os.environ.get("KALKI_FREELLMAPI_KEY", ""),
-            os.environ.get("KALKI_FREE_LLM_MODEL", "auto"),
-            prompt,
-            timeout_s=10.0,
-        )
-        used_provider = "omniroute_or_freellmapi"
-
-    if os.environ.get("GROQ_API_KEY") and raw_resp is None:
-        raw_resp = _call_openai_compat(
-            "https://api.groq.com/openai/v1",
-            os.environ["GROQ_API_KEY"],
-            os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
-            prompt,
-        )
-        if raw_resp is None:
-            raw_resp = _call_openai_compat(
-                "https://api.groq.com/openai/v1",
-                os.environ["GROQ_API_KEY"],
-                "qwen/qwen3.8-27b",
-                prompt,
-            )
-        used_provider = "groq_free"
-
-    if os.environ.get("GEMINI_API_KEY") and raw_resp is None:
-        raw_resp = _call_gemini(
-            os.environ["GEMINI_API_KEY"],
-            os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-            prompt,
-        )
-        if raw_resp is None:
-            raw_resp = _call_gemini(
-                os.environ["GEMINI_API_KEY"],
-                "gemini-flash-latest",
-                prompt,
-            )
-        used_provider = "gemini_free"
-
-    if os.environ.get("OPENROUTER_API_KEY") and raw_resp is None:
-        raw_resp = _call_openai_compat(
-            "https://openrouter.ai/api/v1",
-            os.environ["OPENROUTER_API_KEY"],
-            os.environ.get("OPENROUTER_MODEL", "google/gemma-4-31b-it:free"),
-            prompt,
-        )
-        used_provider = "openrouter_free"
-
-    if os.environ.get("CEREBRAS_API_KEY") and raw_resp is None:
-        raw_resp = _call_openai_compat(
-            "https://api.cerebras.ai/v1",
-            os.environ["CEREBRAS_API_KEY"],
-            os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b"),
-            prompt,
-        )
-        used_provider = "cerebras_free"
-
-    if os.environ.get("MISTRAL_API_KEY") and raw_resp is None:
-        raw_resp = _call_openai_compat(
-            "https://api.mistral.ai/v1",
-            os.environ["MISTRAL_API_KEY"],
-            os.environ.get("MISTRAL_MODEL", "mistral-small-latest"),
-            prompt,
-        )
-        used_provider = "mistral_free"
-
-    parsed = _extract_json(raw_resp or "")
+    for provider_name, attempt in build_attempts(prompt, system=_JUDGE_SYSTEM):
+        if not _breaker_allows(provider_name):
+            continue
+        try:
+            resp = attempt()
+        except Exception:  # noqa: BLE001 - a crashing provider is a failed provider
+            resp = None
+        candidate = _extract_json(resp or "")
+        if candidate and _validate_llm_obj(candidate):
+            _breaker_record(provider_name, True)
+            parsed = candidate
+            used_provider = provider_name
+            break
+        _breaker_record(provider_name, False)
     if not parsed:
-        return _deterministic_decision(v)
+        decision = _deterministic_decision(v)
+        _log_outcome(decision, None)
+        return decision
 
     ai_cache.put(c_key, parsed, used_provider)
-    return _to_decision(parsed, used_provider, v, cached=False)
+    decision = _to_decision(parsed, used_provider, v, cached=False)
+    _log_outcome(decision, parsed)
+    return decision
 
 
 def _to_decision(obj: dict[str, Any], provider: str, v: ScenarioVerdict, *, cached: bool) -> AIFunnelDecision:

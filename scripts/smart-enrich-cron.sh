@@ -8,11 +8,14 @@ SCHEMA="${1:-kalki_t_m30ke1f5}"
 LIMIT="${2:-100}"
 WORKERS="${3:-6}"
 
+mkdir -p /opt/kalki/data/ai-funnel
 CID=$(docker create \
   --network kalki-net \
   --env-file /opt/kalki/compose/.env \
   -v /opt/kalki/collectors:/opt/kalki/collectors:ro \
   -v /opt/kalki/scripts/run_smart_enrich.py:/opt/kalki/scripts/run_smart_enrich.py:ro \
+  -v /opt/kalki/data/ai-funnel:/var/lib/kalki/ai-funnel \
+  -e KALKI_AI_FUNNEL_CACHE_PATH=/var/lib/kalki/ai-funnel/cache.sqlite3 \
   -e KALKI_MARIADB_HOST=mariadb \
   -e KALKI_MARIADB_PORT=3306 \
   -e KALKI_DB_USER=root \

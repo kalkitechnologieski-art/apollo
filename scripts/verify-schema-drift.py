@@ -283,9 +283,11 @@ NEVER_SCAN: tuple[str, ...] = (
 
 
 def _local_created_tables(stmts) -> dict[str, list[str]]:
-    """Tables a module creates for itself (local SQLite stores, e.g. ai_funnel's
-    rate-limit `usage`/`cache`): their CREATE lives in the same file, so refs to
-    them reconcile against that CREATE, not the MariaDB DDL set."""
+    """Tables the tree creates for itself (local SQLite stores, e.g. ai_funnel's
+    rate-limit `usage`/`cache` and `judge_log`): their CREATE lives in the
+    scanned python tree, so refs reconcile against those CREATEs, not the
+    MariaDB DDL set. Cross-file on purpose: tests legitimately read tables
+    only the producing module creates."""
     local: dict[str, list[str]] = {}
     for _ln, sql in stmts:
         for m in CREATE_TABLE.finditer(sql):
@@ -310,6 +312,19 @@ def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
             seen.add(key)
             findings.append(f"{where}: {detail}")
 
+    global_local: dict[str, list[str]] = {}
+    for _root in roots:
+        if not _root.is_dir():
+            continue
+        for _py in sorted(_root.rglob("*.py")):
+            if any(x in _py.relative_to(ROOT).as_posix() for x in NEVER_SCAN):
+                continue
+            for _t, _cols in _local_created_tables(statements(_py)).items():
+                _slot = global_local.setdefault(_t, [])
+                for _c in _cols:
+                    if _c not in _slot:
+                        _slot.append(_c)
+
     for root in roots:
         if not root.is_dir():
             continue
@@ -322,7 +337,7 @@ def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
             if exclude and any(x in rel for x in exclude):
                 continue
             stmts = statements(py)
-            local_tables = _local_created_tables(stmts)
+            local_tables = {**global_local, **_local_created_tables(stmts)}
             for lineno, sql in stmts:
                 at = f"{rel}:{lineno}"
                 for kind in ("insert", "replace"):
@@ -356,6 +371,7 @@ def check(tables: dict[str, list[str]], roots, only, exclude) -> list[str]:
                     # Aliases are stripped with them: `SELECT id AS uuid` names one real column and one
                     # output key, and the output key is not a column of anything.
                     collist = re.sub(r"\s+", " ", ALIASED.sub(" ", PLACEHOLDER.sub(" ", collist))).strip()
+                    collist = collist.replace("%s", " ")  # DBAPI param placeholders are not columns
                     if not collist:
                         continue
                     cols = tables.get(t) or local_tables.get(t)

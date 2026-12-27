@@ -409,6 +409,11 @@ services:
       KALKI_TICK_SECONDS: ${KALKI_TICK_SECONDS:-90}
       KALKI_TICK_JOBS: ${KALKI_TICK_JOBS:-8}
       SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-http://searxng:8080}
+      # Free-LLM waterfall credentials (collectors/llm_router.py); blank = provider skipped.
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      KALKI_AI_FUNNEL_CACHE_PATH: /var/cache/kalki/ai_funnel.sqlite3
       # Tier2 browser scopes are systemd-run units on the HOST, so no container limit bounds them; the
       # floor is the number that protects lead-engine. Enabled only once the owner has run the host prep.
       KALKI_TIER2_ENABLED: ${KALKI_TIER2_ENABLED:-false}

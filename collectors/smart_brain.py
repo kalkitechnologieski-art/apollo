@@ -99,6 +99,24 @@ def _parse_json_object(raw: str | None) -> dict[str, Any] | None:
         return None
 
 
+def _fallback_intent_topic(text: str) -> str:
+    """Deterministic topic label for the no-LLM path (keyword tiers, stable)."""
+    low = (text or "").lower()
+    if any(k in low for k in ("vastu", "vaastu")):
+        return "vastu_consult"
+    if any(k in low for k in ("kundli", "kundali", "jyotish", "astrolog", "horoscope", "rashifal")):
+        return "astrology_consult"
+    if any(k in low for k in ("flat", "plot", "project", "rera", "property", "builder")):
+        return "real_estate"
+    if any(k in low for k in ("saas", "software", "website", "crm", "app for")):
+        return "tech_saas"
+    if any(k in low for k in ("clinic", "doctor", "treatment", "dental")):
+        return "clinic_visit"
+    if any(k in low for k in ("coaching", "class", "course", "admission", "tutor")):
+        return "coaching_enquiry"
+    return "general_intent"
+
+
 def ai_triage_signal(
     *,
     platform: str,
@@ -123,6 +141,11 @@ def ai_triage_signal(
         f"platform={platform!r}, text={comment_text[:240]!r}, city_hint={city_hint!r}."
     )
     parsed = _parse_json_object(caller(prompt))
+    # Stability gate: a decision object without a real boolean is_buyer is not a
+    # decision at all ? fall through to the deterministic path instead of
+    # defaulting it to buyer=True on the LLM's behalf.
+    if parsed is not None and not isinstance(parsed.get("is_buyer"), bool):
+        parsed = None
     if parsed is not None:
         raw_action = str(parsed.get("recommended_action") or default_action)
         if raw_action not in ("enrich_gbp", "enrich_social", "track_b_opt_in", "drop"):
@@ -149,7 +172,7 @@ def ai_triage_signal(
         fallback_queries = (f'"{display_name.strip()}" "{city_hint.strip()}"',)
     return AiTriageDecision(
         is_buyer=True,
-        intent_topic="general_intent",
+        intent_topic=_fallback_intent_topic(comment_text),
         recommended_action=default_action,
         language=lang,
         suggested_queries=fallback_queries,

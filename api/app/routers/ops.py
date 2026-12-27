@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse
 from app.core.errors import REQUEST_ID_STATE
 from app.deps import (PROFILE_ADMIN, PROFILE_PUBLIC, PROFILE_SESSION_READ, profile,
                       require_control_role, services_of, tenant_repo)
-from app.schemas.ops import HealthOut, OpsCounterDay, OpsCountersOut
+from app.schemas.ops import DemandAnalyticsOut, HealthOut, OpsCounterDay, OpsCountersOut
 from app.services.bootstrap import probe
 from app.services.ports import TenantRepo
 
@@ -107,6 +107,18 @@ async def counters(request: Request, repo: TenantRepo = Depends(tenant_repo),
     totals["approvals_pending"] = pending
     return OpsCountersOut(items=items, totals=totals, days=days, generated_at=int(time.time()))
 
+
+
+@router.get("/demand-analytics", response_model=DemandAnalyticsOut,
+           openapi_extra=profile(PROFILE_SESSION_READ))
+async def demand_analytics(request: Request, repo: TenantRepo = Depends(tenant_repo),
+                           days: int = Query(default=7, ge=1, le=31)) -> DemandAnalyticsOut:
+    """Windowed demand picture: volume, mix, deterministic intent tiers,
+    contactability and capture quality, with the previous-window trend."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    since = now - timedelta(days=days)
+    data = await repo.demand_analytics(since, since - timedelta(days=days))
+    return DemandAnalyticsOut(window_days=days, generated_at=int(time.time()), **data)
 
 
 @router.post("/canary-probe", openapi_extra=profile(PROFILE_ADMIN))

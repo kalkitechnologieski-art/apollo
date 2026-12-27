@@ -156,6 +156,46 @@ COUNTER_UPSERT = "INSERT INTO daily_counters (org_id, counter_date, channel, sen
 # tap: the capability is minted with a 60 s life, so the row's expiry is its approval time plus
 # one minute. `verified` reads `osint_identifiers.verified`; that table has no verified_at, so the
 # identifier's first sighting is the only timestamp an honest daily count can use.
+
+
+DEMAND_FUNNEL = "SELECT 'captured' AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
+                "UNION ALL SELECT 'geocoded', COUNT(*) FROM osint_signals WHERE org_id = %s AND collected_at >= %s AND lat IS NOT NULL " \
+                "UNION ALL SELECT 'enriched', COUNT(*) FROM osint_entities WHERE org_id = %s AND last_enriched_at IS NOT NULL " \
+                "UNION ALL SELECT 'contactable', COUNT(*) FROM osint_entities WHERE org_id = %s AND (COALESCE(email,'') <> '' OR COALESCE(phone_e164,'') <> '' OR COALESCE(whatsapp_e164,'') <> '') " \
+                "UNION ALL SELECT 'hot', COUNT(*) FROM osint_entities WHERE org_id = %s AND consumer_score >= 70"
+DEMAND_VELOCITY = "SELECT SUM(collected_at >= %s) AS recent_n, SUM(collected_at >= %s AND collected_at < %s) AS prior_n " \
+                  "FROM osint_signals WHERE org_id = %s AND collected_at >= %s"
+
+
+DEMAND_TOTALS = "SELECT 'signals_n' AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
+                "UNION ALL SELECT 'entities_n', COUNT(*) FROM osint_entities WHERE org_id = %s AND first_seen_at >= %s"
+DEMAND_BY_KIND = "SELECT signal_kind AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
+                 "GROUP BY signal_kind ORDER BY n DESC LIMIT 15"
+DEMAND_BY_PLATFORM = "SELECT platform AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s " \
+                     "GROUP BY platform ORDER BY n DESC LIMIT 12"
+DEMAND_BY_CITY = "SELECT e.city AS k, COUNT(*) AS n FROM osint_signals s JOIN osint_entities e ON e.id = s.entity_id " \
+                 "WHERE s.org_id = %s AND s.collected_at >= %s AND e.city IS NOT NULL AND e.city <> '' " \
+                 "GROUP BY e.city ORDER BY n DESC LIMIT 12"
+DEMAND_BY_CITY_PREV = "SELECT e.city AS k, COUNT(*) AS n FROM osint_signals s JOIN osint_entities e ON e.id = s.entity_id " \
+                      "WHERE s.org_id = %s AND s.collected_at >= %s AND s.collected_at < %s AND e.city IS NOT NULL AND e.city <> '' " \
+                      "GROUP BY e.city ORDER BY n DESC LIMIT 12"
+DEMAND_INTENT = "SELECT SUM(CASE WHEN CONCAT_WS(' ', s.headline, s.body) REGEXP '(?i)looking for|need|require|want to buy|booking|price|cost|quote|whatsapp|call me' THEN 1 ELSE 0 END) AS explicit_buy, " \
+                "SUM(CASE WHEN CONCAT_WS(' ', s.headline, s.body) REGEXP '(?i)recommend|suggest|best|good|top|review' THEN 1 ELSE 0 END) AS advise_seek, " \
+                "SUM(CASE WHEN CONCAT_WS(' ', s.headline, s.body) REGEXP '(?i)problem|issue|delay|complaint|worst|help' THEN 1 ELSE 0 END) AS pain, " \
+                "SUM(CASE WHEN CONCAT_WS(' ', s.headline, s.body) REGEXP '(?i)looking for|need|require|want to buy|booking|price|cost|quote|whatsapp|call me|recommend|suggest|best|good|top|review|problem|issue|delay|complaint|worst|help' THEN 1 ELSE 0 END) AS union_n, " \
+                "COUNT(*) AS total FROM osint_signals s WHERE s.org_id = %s AND s.collected_at >= %s"
+DEMAND_PREV_SIGNALS = "SELECT COUNT(*) AS n FROM osint_signals WHERE org_id = %s AND collected_at >= %s AND collected_at < %s"
+DEMAND_CONTACTABILITY = "SELECT COUNT(*) AS total, SUM(email IS NOT NULL AND email <> '') AS email_n, " \
+                        "SUM(phone_e164 IS NOT NULL AND phone_e164 <> '') AS phone_n, " \
+                        "SUM(whatsapp_e164 IS NOT NULL AND whatsapp_e164 <> '') AS whatsapp_n, " \
+                        "SUM(email IS NOT NULL AND email <> '' AND whatsapp_e164 IS NOT NULL AND whatsapp_e164 <> '') AS dual_n " \
+                        "FROM osint_entities WHERE org_id = %s"
+DEMAND_QUALITY = "SELECT 'signals_total' AS k, COUNT(*) AS n FROM osint_signals WHERE org_id = %s " \
+                 "UNION ALL SELECT 'signals_geo', COUNT(*) FROM osint_signals WHERE org_id = %s AND lat IS NOT NULL " \
+                 "UNION ALL SELECT 'entities_enriched', COUNT(*) FROM osint_entities WHERE org_id = %s AND last_enriched_at IS NOT NULL " \
+                 "UNION ALL SELECT 'entities_hot', COUNT(*) FROM osint_entities WHERE org_id = %s AND consumer_score >= 70"
+
+
 ACTIVITY_LEADS = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM osint_entities " \
                  "WHERE org_id = %s AND first_seen_at >= %s GROUP BY d"
 ACTIVITY_HOT = "SELECT DATE(first_seen_at + INTERVAL 330 MINUTE) AS d, COUNT(*) AS n FROM osint_entities " \
@@ -661,6 +701,128 @@ class TenantStore:
         add(await self._db.fetch(ACTIVITY_CRM, (self.org_id, since)), "crm_written")
         add(await self._db.fetch(ACTIVITY_REPLIES, (self.org_id, since)), "replies")
         return [{"day": day, **values} for day, values in sorted(days.items())]
+
+    async def demand_analytics(self, since: datetime, prev_since: datetime) -> dict[str, Any]:
+        """Windowed demand picture for the console: volume, mix, intent tiers,
+        contactability and capture quality ? all computed from tenant facts,
+        nothing estimated. Intent tiers are deterministic keyword buckets over
+        headline+body (overlapping by design); `info` is the unmatched rest."""
+        def _pct(n: int, d: int) -> float:
+            return round(100.0 * n / d, 1) if d else 0.0
+
+        def _buckets(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{"key": str(r.get("k") or ""), "count": int(r.get("n") or 0)} for r in rows]
+
+        totals = {str(r.get("k") or ""): int(r.get("n") or 0) for r in await self._db.fetch(
+            DEMAND_TOTALS, (self.org_id, since, self.org_id, since))}
+        intent = await self._db.fetch_one(DEMAND_INTENT, (self.org_id, since)) or {}
+        intent_total = int(intent.get("total") or 0)
+        intent_union = int(intent.get("union_n") or 0)
+        contact = await self._db.fetch_one(DEMAND_CONTACTABILITY, (self.org_id,)) or {}
+        c_total = int(contact.get("total") or 0)
+        c_email = int(contact.get("email_n") or 0)
+        c_phone = int(contact.get("phone_n") or 0)
+        c_wa = int(contact.get("whatsapp_n") or 0)
+        c_dual = int(contact.get("dual_n") or 0)
+        quality = {str(r.get("k") or ""): int(r.get("n") or 0) for r in await self._db.fetch(
+            DEMAND_QUALITY, (self.org_id, self.org_id, self.org_id, self.org_id))}
+        q_signals = int(quality.get("signals_total") or 0)
+        q_geo = int(quality.get("signals_geo") or 0)
+        q_enriched = int(quality.get("entities_enriched") or 0)
+        q_hot = int(quality.get("entities_hot") or 0)
+        prev = await self._db.fetch_one(
+            DEMAND_PREV_SIGNALS, (self.org_id, prev_since, since)) or {}
+        prev_n = int(prev.get("n") or 0)
+        cur_n = int(totals.get("signals_n") or 0)
+        # Funnel + velocity (Wave-10): stage conversions and recent momentum,
+        # computed inline so the API stays self-contained (no collectors import).
+        import math as _math
+        from datetime import timezone as _tz
+
+        funnel_row = {str(r.get("k") or ""): int(r.get("n") or 0) for r in await self._db.fetch(
+            DEMAND_FUNNEL, (self.org_id, since, self.org_id, since,
+                            self.org_id, self.org_id, self.org_id))}
+        _stages = [
+            ("captured", cur_n),
+            ("geocoded", int(funnel_row.get("geocoded") or 0)),
+            ("enriched", int(funnel_row.get("enriched") or 0)),
+            ("contactable", int(funnel_row.get("contactable") or 0)),
+            ("dual_channel", c_dual),
+            ("hot", int(funnel_row.get("hot") or 0)),
+        ]
+        funnel: list[dict[str, Any]] = []
+        _prev_stage: int | None = None
+        for _name, _count in _stages:
+            funnel.append({
+                "stage": _name,
+                "count": int(_count),
+                "pct_of_first": _pct(int(_count), cur_n),
+                "conv_from_prev_pct": _pct(int(_count), _prev_stage or 0),
+            })
+            _prev_stage = int(_count)
+        _now = datetime.now(_tz.utc).replace(tzinfo=None)
+        _h6 = _now - timedelta(hours=6)
+        _h12 = _now - timedelta(hours=12)
+        vel = await self._db.fetch_one(
+            DEMAND_VELOCITY, (_h6, _h12, _h6, self.org_id, _h12)) or {}
+        _recent = int(vel.get("recent_n") or 0)
+        _prior = int(vel.get("prior_n") or 0)
+        _z = round((_recent - _prior) / _math.sqrt(_prior), 2) if _prior > 0 else 0.0
+        velocity = {
+            "recent_6h": _recent,
+            "prior_6h": _prior,
+            "per_hour": round(_recent / 6.0, 3),
+            "delta_pct": _pct(_recent - _prior, _prior) if _prior else (100.0 if _recent else 0.0),
+            "spike_z": _z,
+        }
+        _prev_city = {str(r.get("k") or ""): int(r.get("n") or 0)
+                      for r in await self._db.fetch(DEMAND_BY_CITY_PREV, (self.org_id, prev_since, since))}
+        city_buckets: list[dict[str, Any]] = []
+        for _r in await self._db.fetch(DEMAND_BY_CITY, (self.org_id, since)):
+            _city = str(_r.get("k") or "")
+            _n = int(_r.get("n") or 0)
+            _pn = _prev_city.get(_city, 0)
+            city_buckets.append({
+                "key": _city,
+                "count": _n,
+                "prev_count": _pn,
+                "delta_pct": _pct(_n - _pn, _pn) if _pn else (100.0 if _n else 0.0),
+            })
+        return {
+            "signals_total": cur_n,
+            "entities_total": int(totals.get("entities_n") or 0),
+            "by_kind": _buckets(await self._db.fetch(DEMAND_BY_KIND, (self.org_id, since))),
+            "by_platform": _buckets(await self._db.fetch(DEMAND_BY_PLATFORM, (self.org_id, since))),
+            "by_city": city_buckets,
+            "intent_tiers": {
+                "explicit_buy": int(intent.get("explicit_buy") or 0),
+                "advise_seek": int(intent.get("advise_seek") or 0),
+                "pain": int(intent.get("pain") or 0),
+                "info": max(0, intent_total - intent_union),
+            },
+            "contactability": {
+                "entities_total": c_total,
+                "email": c_email,
+                "phone": c_phone,
+                "whatsapp": c_wa,
+                "dual": c_dual,
+                "email_pct": _pct(c_email, c_total),
+                "phone_pct": _pct(c_phone, c_total),
+                "whatsapp_pct": _pct(c_wa, c_total),
+                "dual_pct": _pct(c_dual, c_total),
+            },
+            "quality": {
+                "signals_geocoded_pct": _pct(q_geo, q_signals),
+                "entities_enriched_pct": _pct(q_enriched, c_total),
+                "entities_hot": q_hot,
+            },
+            "trend": {
+                "previous_signals": prev_n,
+                "delta_pct": round(100.0 * (cur_n - prev_n) / prev_n, 1) if prev_n else 0.0,
+            },
+            "funnel": funnel,
+            "velocity": velocity,
+        }
 
     async def pending_approvals(self) -> int:
         row = await self._db.fetch_one(APPROVALS_PENDING, (self.org_id,))

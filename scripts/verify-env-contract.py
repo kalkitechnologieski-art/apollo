@@ -52,6 +52,14 @@ SERVICE_SOURCES = {
 }
 #: names whose in-container default is a lie. The comment in each source file says why the default
 #: exists (tests, local dev); compose is what makes it true in production.
+#: Third-party provider env names (no KALKI_ prefix) that collectors legitimately
+#: read via os.environ: the free-LLM waterfall and the SearXNG hop. A compose key
+#: with one of these names is consumed when collector code reads it literally.
+PROVIDER_ENV_NAMES = {
+    "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "CEREBRAS_API_KEY",
+    "MISTRAL_API_KEY", "SEARXNG_BASE_URL", "SEARXNG_URL",
+}
+ENV_GET = re.compile(r'environ(?:\.get)?\(\s*["\']([A-Z][A-Z0-9_]*)["\']')
 DANGEROUS_DEFAULTS = {
     "KALKI_MARIADB_HOST": "defaults to 127.0.0.1, which inside a container is the container itself",
     "KALKI_TENANT_DB_SECRET": "empty derives a password for a schema that has another one",
@@ -69,8 +77,12 @@ def read_tree(dirs):
         for py in sorted(base.rglob("*.py")):
             if "__pycache__" in py.parts:
                 continue
-            for m in NAME.finditer(py.read_text(encoding="utf-8", errors="replace")):
+            text = py.read_text(encoding="utf-8", errors="replace")
+            for m in NAME.finditer(text):
                 found.setdefault(m.group(0), set()).add(py.relative_to(ROOT).as_posix())
+            for m in ENV_GET.finditer(text):
+                if m.group(1) in PROVIDER_ENV_NAMES:
+                    found.setdefault(m.group(1), set()).add(py.relative_to(ROOT).as_posix())
     return found
 
 

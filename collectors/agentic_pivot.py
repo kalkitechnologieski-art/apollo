@@ -543,38 +543,21 @@ def draft_human_reply(
 
 
 def call_freellmapi(prompt: str, *, timeout_s: float = 10.0) -> str | None:
-    """Optional OpenAI-compatible call to ``KALKI_FREELLMAPI_BASE_URL`` (no PII)."""
-    base = (os.environ.get("KALKI_FREELLMAPI_BASE_URL") or "").rstrip("/")
-    key = os.environ.get("KALKI_FREELLMAPI_KEY") or ""
-    if not base or not key:
-        return None
-    endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-    body = json.dumps(
-        {
-            "model": os.environ.get("KALKI_FREELLMAPI_MODEL", "gpt-4o-mini"),
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.4,
-            "max_tokens": 90,
-        }
-    ).encode("utf-8")
-    req = Request(
-        endpoint,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}",
-        },
-        method="POST",
-    )
+    """Unified free-LLM call via collectors.llm_router (breaker-aware waterfall).
+
+    Local FreeLLM endpoint first when configured (``KALKI_FREELLMAPI_BASE_URL``),
+    then Groq/Gemini/OpenRouter/Cerebras/Mistral free tiers. Returns reply text
+    or None ? every caller keeps its deterministic fallback.
+    """
     try:
-        with urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 - operator-configured URL
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            choices = data.get("choices") or []
-            if choices:
-                return str(choices[0].get("message", {}).get("content") or "").strip() or None
-    except Exception:
+        from collectors.llm_router import llm_complete  # noqa: PLC0415 - lazy, no cycle
+    except Exception:  # noqa: BLE001 - router must never break pivot/triage paths
         return None
-    return None
+    try:
+        result = llm_complete(prompt, max_tokens=90, temperature=0.4, timeout_s=timeout_s)
+    except Exception:  # noqa: BLE001
+        return None
+    return result.text if result.ok else None
 
 
 # --------------------------------------------------------------------------- #
