@@ -141,6 +141,25 @@ services:
   # ── control gateway (CONTRACT §1, 480m / 1.5) ─────────────────────────────
   # service key = DNS name the Caddyfile proxies to (kalki-api:8000). Renaming this key
   # silently breaks every route: Caddy fails to resolve and answers 502 on the whole origin.
+  kalki-web:
+    image: node:20-alpine
+    container_name: kalki-web
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ../web:/app
+    command: sh -c "npm run start -- -p 3000 -H 0.0.0.0"
+    ports:
+      - "127.0.0.1:3002:3000"
+    networks: [kalki-net]
+    mem_limit: 640m
+    mem_swappiness: 0
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   kalki-api:
     image: kalki-api:${KALKI_IMAGE_TAG:?required}
     build:

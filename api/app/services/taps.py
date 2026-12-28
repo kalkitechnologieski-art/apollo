@@ -136,7 +136,10 @@ def random_state(hash_fn: Callable[[str], str] = sha256_hex, secret: str = "") -
 # --------------------------------------------------------------------------------------
 
 CAPABILITY_HEADER = "x-kalki-capability"
-PENDING_TAP_TTL_S = 3600
+# 60s is CONTRACT ?8.1 and the chk_tap_expiry ceiling is 900s: a staged tap
+# must be approved inside a short window (the 3600s value violated the CHECK
+# and every staging failed with a constraint error).
+PENDING_TAP_TTL_S = 60
 # Lanes that put a message in front of a human. The gateway never executes these itself: it hands
 # the consumed capability to the worker, so "no send without a tap" and "no send from the API"
 # are both true at the same time.

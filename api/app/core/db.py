@@ -305,13 +305,20 @@ class MySqlDbPool:
         return rows[0] if rows else None
 
     async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        # Pools run autocommit=False: without this commit the write lives only
+        # in this borrowed connection's transaction and is rolled back when
+        # the connection is recycled ? tenant writes silently vanished
+        # (taps/leads/settings) while the same-session read still saw them.
         async with self._pool.acquire() as conn:
-            return await _execute(conn, sql, params)
+            result = await _execute(conn, sql, params)
+            await conn.commit()
+            return result
 
     async def insert(self, sql: str, params: Sequence[Any] = ()) -> int:
         async with self._pool.acquire() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(sql, tuple(params))
+                await conn.commit()
                 return int(cur.lastrowid)
 
     async def aclose(self) -> None:

@@ -21,7 +21,6 @@ import {
   JobBatcher,
   NotificationStore,
   browserPermission,
-  fireOsNotification,
   requestBrowserPermission,
   sessionAlertText,
   tapRequestText,
@@ -66,12 +65,10 @@ export function NotificationBell() {
   const granted = permission === 'granted';
 
   const pushAndMaybeFire = useCallback(
-    (item: Omit<NotifItem, 'id' | 'at' | 'read'> & { id?: string; at?: number }) => {
-    const saved = store.push(item);
-    if (item.prime || item.kind === 'digest') {
-      fireOsNotification(item.title, item.body, item.prime);
-    }
-    return saved;
+    (item: Omit<NotifItem, 'id' | 'at' | 'read'> & { id?: string; at?: number; read?: boolean }) => {
+    // Dropdown is the ONLY surface: nothing pops outside the bell, ever.
+    // (Permission state still drives the bell colour; OS firing removed.)
+    return store.push(item);
   }, []);
 
   useEffect(() => {
@@ -86,7 +83,11 @@ export function NotificationBell() {
     // Live job events -> batched digests (never per-job spam).
     const batcher = new JobBatcher({
       onFlush: (flushItems) => {
-        for (const it of flushItems) pushAndMaybeFire(it);
+        // Routine success digests land pre-read (list only, no badge, no
+        // popup); failure digests stay prime/unread.
+        for (const it of flushItems) {
+          pushAndMaybeFire({ ...it, read: it.kind !== 'job_failed' });
+        }
       },
     });
     const stream = getSharedStream();
@@ -191,7 +192,6 @@ export function NotificationBell() {
         prime: false,
         at: Date.now(),
       });
-      fireOsNotification('Notifications ON ho gaye ?', 'Kaam ki khabar ab yahin milegi.', false);
     }
   }, [pushAndMaybeFire]);
 
@@ -201,7 +201,6 @@ export function NotificationBell() {
       const r = await request<{ id: string; title_hi: string; body_hi: string }>(
         'POST', '/ops/notifications/ai-status', { body: {} });
       store.push({ id: r.id, title: r.title_hi, body: r.body_hi, kind: 'digest', prime: false, at: Date.now() });
-      fireOsNotification(r.title_hi, r.body_hi, false);
     } catch {
       pushAndMaybeFire({
         title: 'AI status abhi nahi mila',

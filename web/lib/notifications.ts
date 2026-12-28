@@ -94,8 +94,8 @@ export class JobBatcher {
   private readonly onFlush: BatcherOptions['onFlush'];
 
   constructor(opts: BatcherOptions) {
-    this.batchSize = opts.batchSize ?? 8;
-    this.flushIntervalMs = opts.flushIntervalMs ?? 60_000;
+    this.batchSize = opts.batchSize ?? 25;
+    this.flushIntervalMs = opts.flushIntervalMs ?? 600_000;
     this.now = opts.now ?? (() => Date.now());
     this.onFlush = opts.onFlush;
     this.lastFlushAt = this.now();
@@ -180,7 +180,7 @@ export class NotificationStore {
     return this.items.filter((i) => !i.read).length;
   }
 
-  push(item: Omit<NotifItem, 'id' | 'at' | 'read'> & { id?: string; at?: number }): NotifItem {
+  push(item: Omit<NotifItem, 'id' | 'at' | 'read'> & { id?: string; at?: number; read?: boolean }): NotifItem {
     const full: NotifItem = {
       id: item.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       at: item.at ?? Date.now(),

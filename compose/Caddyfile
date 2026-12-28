@@ -298,3 +298,91 @@
 		}
 	}
 }
+
+# ?? astradesk (self-hosted frontend) challenge socket ?????????????????????????
+# Same HTTP-01 webroot pattern as the API host above; the :443 site for this
+# name is appended once its certificate is installed (scripts/selfhost).
+astradesk.kalki-intelligence.in:80 {
+	root * /srv/acme
+
+	@challenge path /.well-known/acme-challenge/*
+	handle @challenge {
+		file_server
+	}
+
+	handle {
+		respond 404
+	}
+}
+astradesk.kalki-intelligence.in:443 {
+	tls /certs/astradesk-fullchain.pem /certs/astradesk-privkey.pem
+
+	request_header -X-Forwarded-For
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Port
+	request_header -X-Real-IP
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), autoplay=(), fullscreen=(self)"
+		Strict-Transport-Security "max-age=604800"
+		-Server
+	}
+
+	@blocked path /internal/* /admin/* /metrics /debug/* /pprof/* /.env /.git/* /.well-known/acme-challenge/*
+	handle @blocked {
+		respond 403
+	}
+
+	@api_stream path /api/v1/stream /api/v1/stream/map
+	handle @api_stream {
+		header Cache-Control "no-cache, no-store, no-transform"
+		header X-Accel-Buffering "no"
+		reverse_proxy kalki-api:8080 {
+			flush_interval -1
+			header_up -Accept-Encoding
+			transport http {
+				read_timeout 0s
+				write_timeout 0s
+				dial_timeout 3s
+			}
+		}
+	}
+
+	@api_export path /api/v1/leads/export
+	handle @api_export {
+		header Cache-Control "no-store, no-transform"
+		header -Content-Encoding
+		reverse_proxy kalki-api:8080 {
+			flush_interval -1
+			transport http {
+				read_timeout 0s
+				write_timeout 0s
+				dial_timeout 3s
+			}
+		}
+	}
+
+	@api path /api/v1/*
+	handle @api {
+		reverse_proxy kalki-api:8080 {
+			transport http {
+				dial_timeout 3s
+			}
+			fail_duration 30s
+		}
+	}
+
+	handle {
+		reverse_proxy kalki-web:3000 {
+			transport http {
+				dial_timeout 3s
+			}
+			fail_duration 30s
+		}
+	}
+}
+

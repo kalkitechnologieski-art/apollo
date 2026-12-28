@@ -47,8 +47,13 @@ async def stage_tap(request: Request, body: TapStageRequest,
                     repo: TenantRepo = Depends(tenant_repo)) -> TapOut:
     """Stage an outbound operation. Staging has no side effect beyond the pending row."""
     svc = services_of(request)
-    row = await tap_flow.stage(request, svc, repo, actor=principal.user_id, action=body.action, path=body.path,
-                              body=body.body, lane=body.lane, note=body.note)
+    try:
+        row = await tap_flow.stage(request, svc, repo, actor=principal.user_id, action=body.action, path=body.path,
+                                  body=body.body, lane=body.lane, note=body.note)
+    except Exception as exc:
+        if "1062" in str(exc) or "Duplicate entry" in str(exc):
+            raise ApiError(409, ErrorCode.CONFLICT, "An identical tap is already staged.")
+        raise
     return _tap(row)
 
 
